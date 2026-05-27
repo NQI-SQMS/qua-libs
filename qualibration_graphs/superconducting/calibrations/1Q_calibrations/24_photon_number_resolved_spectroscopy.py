@@ -33,16 +33,15 @@ Displaces the selected cavity mode to a coherent state |α⟩ and sweeps the
 qubit ge spectroscopy frequency.  The resulting spectrum shows photon-number-
 split peaks:
 
-    f_n = f_q - 2*chi*n   (n=0, 1, 2, ...)
+    f_n = f_q + chi*n   (n=0, 1, 2, ...)
 
-separated by 2*chi.  The node auto-detects the number of peaks (1 → max_peaks)
+separated by |chi|.  The node auto-detects the number of peaks (1 → max_peaks)
 by fitting successive multi-Gaussian models until the reduced chi² drops below
-the threshold.  The mean spacing between adjacent peaks / 2 = chi = χ/(2π) is
-saved to the machine state.
+the threshold.  chi = -(mean PNRS peak spacing) is saved to the machine state.
 
-Convention: chi = χ/(2π) [Hz] is the Hamiltonian coupling constant in
-H/ħ = χ a†a σz.  The per-photon qubit frequency shift is 2*chi; the stored
-value equals half the measured PNRS peak spacing.
+Convention: chi [Hz] is the full per-photon qubit frequency shift (negative for
+typical transmon-cavity systems where more photons lower the qubit frequency).
+chi = -(PNRS peak spacing) and |chi| = PNRS peak spacing.
 
 After measurement an optional active reset applies D(-α) to return the cavity
 to vacuum immediately, replacing passive thermalization.
@@ -52,9 +51,8 @@ Prerequisites:
     - A 'displacement' operation on cavity_mode_drive.
 
 Parameters:
-    - displacement_scale:  amplitude scale for the displacement pulse.
-                           After node 32 calibration: scale=1 → 1 photon.
-    - active_reset:        if True, apply D(-α) after measurement (default True).
+    - displacement_alpha:  coherent state amplitude |α|; amplitude_scale is computed
+                           as displacement_alpha / displacement_alpha_max from QuAM state.
     - qubit_pulse:         qubit operation for spectroscopy ('selective_x180' or 'x180').
 
 State update:
@@ -100,12 +98,10 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
     right_hz = int(node.parameters.right_offset_mhz * u.MHz)
     dfs = np.arange(-left_hz, right_hz, step_hz)
 
-    displacement_scale = node.parameters.displacement_scale
-    displacement_alpha = node.parameters.displacement_alpha
     cavity_mode = _get_cavity_mode(node)
     node.namespace["cavity_mode"] = cavity_mode
 
-    # Resolve sideband_drive and alpha_max from pair
+    # Resolve sideband_drive and alpha_max from the CavityTransmonPair QuAM state
     mode_name = node.parameters.mode_name
     sideband_drive = None
     alpha_max = 1.0
@@ -118,9 +114,12 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
                 alpha_max = float(pair.displacement_alpha_max)
             break
 
-    # displacement_scale and displacement_alpha are in photon units (alpha);
-    # divide by alpha_max to get the firmware amplitude_scale.
-    actual_displacement = displacement_scale * displacement_alpha / alpha_max
+    amplitude_scale = node.parameters.displacement_alpha / alpha_max
+    node.log(
+        f"Displacement: alpha={node.parameters.displacement_alpha}, "
+        f"alpha_max={alpha_max}, amplitude_scale={amplitude_scale:.4f}"
+    )
+    node.namespace["amplitude_scale"] = amplitude_scale
     node.namespace["sideband_drive"] = sideband_drive
 
     node.namespace["sweep_axes"] = {
@@ -165,12 +164,12 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
                             log_callable=node.log,
                         )
 
-                    # Displace cavity to coherent state |α⟩ with actual_displacement = scale × alpha.
+                    # Displace cavity to coherent state |α⟩.
                     # align() with no args includes cavity_mode_drive, which is not part of qubit.align().
                     align()
                     cavity_mode.cavity_mode_drive.play(
                         "displacement",
-                        amplitude_scale=actual_displacement,
+                        amplitude_scale=node.namespace["amplitude_scale"],
                     )
 
                     for i, qubit in multiplexed_qubits.items():
@@ -189,18 +188,7 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
                         if node.parameters.use_state_discrimination:
                             assign(state[i], Cast.to_int(I[i] > qubit.resonator.operations["readout"].threshold))
                             save(state[i], state_st[i])
-                        qubit.resonator.wait(qubit.resonator.depletion_time * u.ns)
-
-                        qubit.resonator.wait(node.machine.depletion_time * u.ns)
-
-                    align()
-                    # Active reset: D(-α) returns cavity exactly to vacuum.
-                    if node.parameters.active_reset:
-                        align()
-                        cavity_mode.cavity_mode_drive.play(
-                            "displacement",
-                            amplitude_scale=-actual_displacement,
-                        )
+                        qubit.resonator.wait(qubit.resonator.depletion_time // 4)
 
                     align()
 
@@ -277,7 +265,6 @@ def plot_data(node: QualibrationNode[Parameters, Quam]):
         node.namespace["qubits"],
         fit_results=node.results["fit_results"],
         mode_name=node.parameters.mode_name,
-        displacement_scale=node.parameters.displacement_scale,
         displacement_alpha=node.parameters.displacement_alpha,
         normalize_plot=node.parameters.normalize_plot,
     )
