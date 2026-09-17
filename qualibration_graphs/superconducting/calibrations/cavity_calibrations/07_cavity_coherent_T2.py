@@ -13,11 +13,6 @@ from qualang_tools.results import progress_counter
 from qualang_tools.units import unit
 
 from qualibrate import QualibrationNode
-from calibration_utils.shared import (
-    apply_confusion_matrix_correction,
-    _get_cavity_mode,
-    _get_pair,
-)
 from qualibration_libs.parameters import (
     get_qubits,
     get_idle_times_in_clock_cycles,
@@ -25,56 +20,58 @@ from qualibration_libs.parameters import (
 from qualibration_libs.data import XarrayDataFetcher
 from qualibration_libs.runtime import simulate_and_plot
 from quam_config import Quam
-from calibration_utils.cavity_fock1_T1 import (
+from calibration_utils.shared import apply_confusion_matrix_correction, _get_cavity_mode
+from calibration_utils.cavity_coherent_T2 import (
     process_raw_dataset,
     fit_raw_data,
     log_fitted_results,
     plot_raw_data_with_fit,
 )
-from calibration_utils.cavity_fock1_T1.parameters import Parameters
+from calibration_utils.cavity_coherent_T2.parameters import Parameters
+
+_AMP_MAX = 2.0 - 2**-16  # QUA hardware limit for amplitude_scale
 
 # %% {Node initialisation}
 description = """
-        CAVITY FOCK |1> T1
-Measures the photon lifetime T1 of the cavity Fock |1> state.
+        CAVITY MODE T2 RAMSEY (COHERENT STATE)
+Measures the T2 Ramsey coherence time of a cavity mode (e.g. alice or bob) by
+creating a coherent state and performing a displacement-based Ramsey experiment.
 
-Two preparation / readout methods are available via fock1_prep_method:
+The artificial detuning is encoded directly in the cavity drive frequency: both
+the forward and reverse displacements are played at (cavity_IF + ramsey_detuning_hz).
+During the wait τ the cavity evolves at its natural frequency, so the reverse
+displacement sees a phase offset of 2π × detuning × τ.  This produces Ramsey fringes
+without an explicit frame rotation.
 
-  'sideband' (default):
-    Prep:    ge pi -> ef pi -> f0g1 pi  ->  |g,1>
-    Readout: inverse sideband (f0g1 pi -> ef pi -> measure ge)
-    Requires: calibrated f0g1 sideband (nodes 26, 26b) and EF_x180.
+Sequence:
+  1. Reset cavity and qubit
+  2. Shift cavity drive to (cavity_IF + ramsey_detuning_hz)
+  3. Displace cavity → |α⟩
+  4. Wait variable time tau
+  5. Reverse displace (same amplitude, opposite sign)
+  6. Reset cavity drive frequency
+  7. π pulse on qubit  (non-selective x180)
+  8. Measure qubit state
 
-  'snap_displacement':
-    Prep:    D(alpha1) -> selective_x180 × 2 (SNAP₀) -> D(alpha2)  ->  ~|1>
-    Readout: selective_x180 at n=1 dressed qubit frequency (PNRS)
-             maps P(n=1) -> P(|e>).
-    Requires: displacement calibration (node 22/30), chi calibrated (node 25),
-              selective_x180 tuned (node 33).
+P(|e⟩) vs tau follows a decaying sinusoid with time constant T2ramsey.
 
-Sequence (per wait time tau):
-  1. Reset cavity and qubit.
-  2. Prepare Fock |1> (method selected by fock1_prep_method).
-  3. Wait variable time tau.
-  4. Readout (method-matched).
-  5. Measure qubit state.
-
-P(|e>) vs tau follows an exponential decay with time constant T1.
+Prerequisites:
+    - Calibrated displacement amplitude (node 21 or equivalent).
 
 Parameters:
-    - mode_name:          'alice' or 'bob'
-    - fock1_prep_method:  'sideband' or 'snap_displacement'
-    - fock1_alpha1/2:     displacement amplitudes (snap_displacement only)
-    - idle_time_*:        range of wait times
+    - mode_name:             'alice' or 'bob'
+    - displacement_alpha:    Coherent state amplitude |α|
+    - ramsey_detuning_hz:    Artificial detuning for Ramsey fringes [Hz]
+    - idle_time_*:           Range of wait times
 
 State update:
-    - cavity_mode.T1  (seconds)
+    - cavity_mode.T2ramsey  (seconds)
 """
 
 
 
 node = QualibrationNode[Parameters, Quam](
-    name="11_cavity_fock1_T1",
+    name="07_cavity_coherent_T2",
     description=description,
     parameters=Parameters(),
 )
@@ -83,6 +80,8 @@ node = QualibrationNode[Parameters, Quam](
 @node.run_action(skip_if=node.modes.external)
 def custom_param(node: QualibrationNode[Parameters, Quam]):
     # node.parameters.mode_name = "alice"
+    # node.parameters.displacement_alpha = 1.0
+    # node.parameters.ramsey_detuning_hz = 1000.0
     pass
 
 
@@ -97,52 +96,50 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
     num_qubits = len(qubits)
 
     n_avg = node.parameters.num_shots
-    idle_times = get_idle_times_in_clock_cycles(node.parameters)  # clock cycles (4 ns each)
+    idle_times = get_idle_times_in_clock_cycles(node.parameters)  # in clock cycles (4 ns)
 
     cavity_mode = _get_cavity_mode(node)
-    pair = _get_pair(node)
-    prep_method = node.parameters.fock1_prep_method
 
-    # Resolve sideband_drive and chi_hz from QuAM CavityTransmonPair
+    # Resolve sideband_drive and displacement_alpha_max from the CavityTransmonPair QuAM state
+    mode_name = node.parameters.mode_name
     sideband_drive = None
-    chi_hz = 0.0
-    if pair is not None:
-        sideband_drive = getattr(pair, "sideband_drive", None)
-        chi_hz = float(pair.chi) if getattr(pair, "chi", None) is not None else 0.0
-    if prep_method == "sideband" and sideband_drive is None:
-        raise ValueError(
-            "No sideband_drive found in the CavityTransmonPair. "
-            "Run the f0g1 sideband calibration nodes first, or set "
-            "fock1_prep_method='snap_displacement'."
-        )
+    alpha_max = 1.0
+    pairs = getattr(node.machine, "cavity_transmon_pairs", {})
+    for pair_key, pair in pairs.items():
+        if pair_key.endswith(f"_{mode_name}"):
+            if getattr(pair, "sideband_drive", None) is not None:
+                sideband_drive = pair.sideband_drive
+            if getattr(pair, "displacement_alpha_max", None) is not None:
+                alpha_max = float(pair.displacement_alpha_max)
+            break
     node.namespace["sideband_drive"] = sideband_drive
 
     displaced_threshold = None
     if node.parameters.use_state_discrimination and node.parameters.use_displaced_threshold:
-        _t = getattr(pair, "ge_iq_threshold_displaced", None) if pair is not None else None
-        if _t is not None:
-            displaced_threshold = float(_t)
+        for pair_key, _pair in pairs.items():
+            if pair_key.endswith(f"_{mode_name}"):
+                _t = getattr(_pair, "ge_iq_threshold_displaced", None)
+                if _t is not None:
+                    displaced_threshold = float(_t)
+                break
 
-    # SNAP+displacement: resolve displacement scales and n=1 dressed qubit IF
-    _AMP_MAX = 2.0 - 2**-16
-    if prep_method == "snap_displacement":
-        alpha_max = float(getattr(pair, "displacement_alpha_max", 1.0)) if pair is not None else 1.0
-        amp_scale1 = node.parameters.fock1_alpha1 / alpha_max
-        amp_scale2 = node.parameters.fock1_alpha2 / alpha_max
-        for s, name in [(amp_scale1, "fock1_alpha1"), (amp_scale2, "fock1_alpha2")]:
-            if abs(s) > _AMP_MAX:
-                raise ValueError(
-                    f"{name}={getattr(node.parameters, name)} / alpha_max={alpha_max} = "
-                    f"{s:.4f} exceeds the QUA hardware limit ±{_AMP_MAX:.6f}."
-                )
-        node.namespace["amp_scale1"] = amp_scale1
-        node.namespace["amp_scale2"] = amp_scale2
-        node.log(
-            f"Fock|1> T1: SNAP+displacement  "
-            f"(alpha1={node.parameters.fock1_alpha1}, alpha2={node.parameters.fock1_alpha2})"
+    amplitude_scale = node.parameters.displacement_alpha / alpha_max
+    if abs(amplitude_scale) > _AMP_MAX:
+        raise ValueError(
+            f"displacement_alpha={node.parameters.displacement_alpha} / "
+            f"alpha_max={alpha_max} = {amplitude_scale:.4f} exceeds the QUA "
+            f"hardware limit ±{_AMP_MAX:.6f}.  Reduce displacement_alpha."
         )
-    else:
-        node.log("Fock|1> T1: sideband ladder  (ge pi -> ef pi -> f0g1 pi)")
+    node.namespace["amplitude_scale"] = amplitude_scale
+    node.log(
+        f"Displacement: alpha={node.parameters.displacement_alpha}, "
+        f"alpha_max={alpha_max}, amplitude_scale={amplitude_scale:.4f}"
+    )
+
+    cavity_IF = int(cavity_mode.cavity_mode_drive.intermediate_frequency)
+    # Phase increment per clock cycle (4 ns) for the Ramsey frame rotation: turns/cc
+    detuning_turns_per_cc = node.parameters.ramsey_detuning_hz * 1e-9 * 4
+    node.log(f"Ramsey detuning: {node.parameters.ramsey_detuning_hz:.0f} Hz  (cavity_IF {cavity_IF}, {detuning_turns_per_cc:.6f} turns/cc)")
 
     node.namespace["sweep_axes"] = {
         "qubit": xr.DataArray(qubits.get_names()),
@@ -154,6 +151,7 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
     with program() as node.namespace["qua_program"]:
         n = declare(int)
         t = declare(int)
+        phase = declare(fixed)
         n_st = declare_stream()
 
         I, I_st, Q, Q_st, _, _ = node.machine.declare_qua_variables()
@@ -169,17 +167,14 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
                 save(n, n_st)
 
                 with for_each_(t, idle_times):
+                    # -- 1. Reset cavity and qubit -----------------------------
+                    sideband_drive = node.namespace["sideband_drive"]
                     for i, qubit in multiplexed_qubits.items():
-                        qubit_IF = int(qubit.xy.intermediate_frequency)
-
-                        # -- 1. Reset cavity and qubit ------------------------
                         _cavity_reset_kwargs = dict(
                             sideband_drive=sideband_drive,
                             qubit_thermalization_time=qubit.thermalization_time,
                             fock_n=node.parameters.cavity_active_cooling_fock_n,
                             sideband_pulse_duration_ns=node.parameters.sideband_pulse_duration_ns,
-                            chi_hz=chi_hz,
-                            pair=pair,
                         )
                         if node.parameters.cavity_reset_type == "active_sideband_v2":
                             _cavity_reset_kwargs.update(
@@ -192,59 +187,44 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
                             log_callable=node.log,
                             **_cavity_reset_kwargs,
                         )
-                        qubit.xy.wait(qubit.thermalization_time // 4)
+                        qubit.reset(
+                            node.parameters.reset_type,
+                            node.parameters.simulate,
+                            log_callable=node.log,
+                        )
 
-                        if prep_method == "sideband":
-                            # Frequencies at Fock |0> needed for the inverse sideband readout
-                            ef_if_0 = pair.ef_if_at_fock(qubit, 0)
-                            sb_rf_0 = pair.get_transition_rf(0)
-                            target_if_0 = int(sideband_drive.intermediate_frequency) + int(sb_rf_0 - sideband_drive.RF_frequency)
-                            tr_0 = pair.transitions.get("f0g1")
-                            flat_top_clk_0 = (tr_0.pi_flat_top_length_ns // 4) if (tr_0 and tr_0.pi_flat_top_length_ns) else None
+                    # -- 2. Displace cavity → |α⟩ (at natural cavity_IF) ------
+                    align()
+                    cavity_mode.cavity_mode_drive.play(
+                        "displacement",
+                        amplitude_scale=node.namespace["amplitude_scale"],
+                    )
 
-                            # -- 2a. Fock |1> prep: ge pi -> ef pi -> f0g1 pi ---
-                            align(qubit.xy.name, sideband_drive.name, qubit.resonator.name)
-                            pair.fock_prep_qua(1, qubit)
-                            align(sideband_drive.name, qubit.xy.name, qubit.resonator.name)
+                    # -- 3. Wait tau + apply Ramsey phase via frame rotation ---
+                    # frame_rotation_2pi gives a deterministic phase = detuning × t
+                    # for every shot at the same t, avoiding the phase drift that
+                    # update_frequency accumulates across shots.
+                    align()
+                    assign(phase, Cast.mul_fixed_by_int(detuning_turns_per_cc, t))
+                    with strict_timing_():
+                        cavity_mode.cavity_mode_drive.wait(t)
+                        frame_rotation_2pi(phase, cavity_mode.cavity_mode_drive.name)
 
-                            # -- 3a. Wait tau ----------------------------------
-                            qubit.resonator.wait(t)
+                    # -- 4. Reverse displacement (with Ramsey phase applied) ---
+                    cavity_mode.cavity_mode_drive.play(
+                        "displacement",
+                        amplitude_scale=-node.namespace["amplitude_scale"],
+                    )
+                    reset_frame(cavity_mode.cavity_mode_drive.name)
 
-                            # -- 4a. Inverse sideband readout: f0g1 pi -> ef pi
-                            # |g,1> -> |f,0> -> |e,0>  if photon survived
-                            # |g,0> unchanged            if photon decayed
-                            align(sideband_drive.name, qubit.xy.name, qubit.resonator.name)
-                            sideband_drive.update_frequency(target_if_0)
-                            pair.play_sideband_flattop(flat_top_duration_clk=flat_top_clk_0)
-                            align(sideband_drive.name, qubit.xy.name)
-                            qubit.xy.update_frequency(ef_if_0)
-                            qubit.xy.play("EF_x180")
-                            qubit.xy.update_frequency(qubit_IF)
+                    # -- 5. π pulse on qubit -----------------------------------
+                    align()
+                    for i, qubit in multiplexed_qubits.items():
+                        qubit.xy.play(node.parameters.qubit_probe_operation)
 
-                        else:  # snap_displacement
-                            # n=1 dressed qubit IF for PNRS readout
-                            n1_if = pair.ge_if_at_fock(qubit, 1)
-
-                            # -- 2b. Fock |1> prep: D(alpha1) -> SNAP₀ -> D(alpha2)
-                            cavity_mode.displacement(amplitude=node.namespace["amp_scale1"])
-                            cavity_mode.snap_gate.apply_single(
-                                fock_level=0, theta=np.pi, pair=pair, qubit=qubit
-                            )
-                            cavity_mode.displacement(amplitude=node.namespace["amp_scale2"])
-                            align(qubit.xy.name, cavity_mode.cavity_mode_drive.name, qubit.resonator.name)
-
-                            # -- 3b. Wait tau ----------------------------------
-                            qubit.resonator.wait(t)
-
-                            # -- 4b. PNRS readout: selective_x180 at n=1 dressed freq
-                            # maps P(n=1) -> P(|e>)
-                            align(qubit.xy.name, qubit.resonator.name)
-                            qubit.xy.update_frequency(n1_if)
-                            qubit.xy.play("selective_x180")
-                            qubit.xy.update_frequency(qubit_IF)
-
-                        # -- 5. Measure ----------------------------------------
-                        align(qubit.xy.name, qubit.resonator.name)
+                    # -- 7. Measure --------------------------------------------
+                    align()
+                    for i, qubit in multiplexed_qubits.items():
                         qubit.readout_state(
                             state[i] if node.parameters.use_state_discrimination else None,
                             I=I[i], Q=Q[i], I_st=I_st[i], Q_st=Q_st[i],
@@ -302,9 +282,10 @@ def load_data(node: QualibrationNode[Parameters, Quam]):
 # %% {Analyse_data}
 @node.run_action(skip_if=node.parameters.simulate)
 def analyse_data(node: QualibrationNode[Parameters, Quam]):
+    # process_raw_dataset must run first: it creates the 'state' DataArray from state1/state2/...
+    node.results["ds_raw"] = process_raw_dataset(node.results["ds_raw"], node)
     if node.parameters.use_state_discrimination and node.parameters.use_confusion_matrix_correction:
         node.results["ds_raw"] = apply_confusion_matrix_correction(node.results["ds_raw"], node.namespace["qubits"])
-    node.results["ds_raw"] = process_raw_dataset(node.results["ds_raw"], node)
     node.results["ds_fit"], fit_results = fit_raw_data(node.results["ds_raw"], node)
     node.results["fit_results"] = {k: asdict(v) for k, v in fit_results.items()}
 
@@ -326,7 +307,7 @@ def plot_data(node: QualibrationNode[Parameters, Quam]):
         mode_name=node.parameters.mode_name,
     )
     plt.show()
-    node.results["figures"] = {"cavity_fock1_T1": fig}
+    node.results["figures"] = {"cavity_coherent_T2": fig}
 
 
 # %% {Update_state}
@@ -337,12 +318,12 @@ def update_state(node: QualibrationNode[Parameters, Quam]):
         for q in node.namespace["qubits"]:
             if node.outcomes[q.name] == "failed":
                 continue
-            T1_ns = node.results["fit_results"][q.name]["T1_ns"]
-            T1_s = float(T1_ns) * 1e-9
+            T2ramsey_ns = node.results["fit_results"][q.name]["T2ramsey_ns"]
+            T2ramsey_s = float(T2ramsey_ns) * 1e-9
             for cav in node.machine.cavities.values():
                 mode = getattr(cav, mode_name, None)
-                if mode is not None and hasattr(mode, "T1"):
-                    mode.T1 = T1_s
+                if mode is not None and hasattr(mode, "T2ramsey"):
+                    mode.T2ramsey = T2ramsey_s
                     break
 
 

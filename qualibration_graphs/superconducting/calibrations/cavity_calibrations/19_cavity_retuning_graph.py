@@ -38,7 +38,7 @@ with QualibrationGraph.build(
 
     mode = graph.parameters.cavity_mode_name
 
-    displ = library.nodes["03_displacement_calibration_vacuum"].copy(
+    displ = library.nodes["02_displacement_calibration_vacuum"].copy(
         name="displacement_calibration",
         mode_name=mode,
         amp_min=-4.0,
@@ -59,7 +59,7 @@ with QualibrationGraph.build(
         max_iterations=graph.parameters.max_displacement_vacuum_iterations,
     )
 
-    parity = library.nodes["09_parity_time_measurement"].copy(
+    parity = library.nodes["08_parity_time_measurement"].copy(
         name="parity_time_measurement",
         mode_name=mode,
         min_delay_ns=16,

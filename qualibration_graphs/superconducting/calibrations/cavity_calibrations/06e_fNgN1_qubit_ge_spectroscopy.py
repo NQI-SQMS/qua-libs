@@ -22,38 +22,37 @@ from calibration_utils.shared import (
     apply_confusion_matrix_correction,
     _get_pair_components,
 )
-from calibration_utils.fNgN1_qubit_ef_spectroscopy import Parameters, fit_raw_data, plot_raw_data_with_fit
+from calibration_utils.fNgN1_qubit_ge_spectroscopy import Parameters, fit_raw_data, plot_raw_data_with_fit
 
 # %% {Node initialisation}
 description = """
-        QUBIT ef SPECTROSCOPY AT FOCK |n⟩
+        QUBIT ge SPECTROSCOPY AT FOCK |n⟩
 
-Sweeps the qubit ef drive frequency while the cavity is prepared in Fock state |fock_level⟩.
-The Kerr nonlinearity shifts the ef resonance (ef_delta_f_focka) relative to vacuum.
-This node calibrates the per-Fock ef frequency shift.
+Sweeps the qubit ge drive frequency while the cavity is prepared in Fock state |fock_level⟩.
+The dispersive shift causes the qubit ge resonance to shift by (k+1)×chi + delta_f_focka
+relative to the vacuum (|0⟩) frequency.  At fock_level=0 this directly calibrates chi
+(stored on the pair); for higher levels it calibrates the nonlinear correction delta_f_focka.
 
 Sequence:
-  0. Cavity + qubit reset (thermal or active sideband).
+  0. Thermalize cavity and qubit.
   1. [Fock prep] For j = 0 … fock_level-1:
        π_ge → π_ef → sideband_pi(f{j}g{j+1}) → cavity |j+1⟩, qubit |g⟩.
-  2. π_ge at chi_focka-shifted frequency → qubit |e⟩.
-  3. Sweep ef frequency around ef_chi_focka estimate.
-  4. Play saturation pulse on qubit ef.
-  5. Refocusing π_ge at chi_focka-shifted frequency: maps |e⟩→|g⟩ off-resonance, leaves |f⟩ untouched on-resonance.
-  6. Measure qubit state.
+  2. Sweep qubit ge frequency around f_ge + fock_level × chi_estimate.
+  3. Play saturation pulse on qubit ge.
+  4. Measure qubit state.
 
 Prerequisites:
-    - Calibrated chi_focka (nodes 26d/26e, fock_level=k).
     - Calibrated ge and ef transitions (nodes 04b, 13).
-    - For fock_level > 0: calibrated sideband transitions 0…fock_level-1.
+    - For fock_level > 0: calibrated sideband transitions 0…fock_level-1 (nodes 26/26b).
 
 State update:
-    - cavity_transmon_pairs["{qubit}_{mode}"].transitions["f{k}g{k+1}"].ef_delta_f_focka
+    - cavity_transmon_pairs["{qubit}_{mode}"].chi  (fock_level=0 only, absolute per-photon shift)
+    - cavity_transmon_pairs["{qubit}_{mode}"].transitions["f{k}g{k+1}"].delta_f_focka
 """
 
 
 node = QualibrationNode[Parameters, Quam](
-    name="07g_fNgN1_qubit_ef_spectroscopy",
+    name="06e_fNgN1_qubit_ge_spectroscopy",
     description=description,
     parameters=Parameters(),
 )
@@ -87,11 +86,12 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
     op = node.parameters.operation
     op_len = node.parameters.operation_len_in_ns
 
-    ge_if_k = pair.ge_if_at_fock(pair_qubit, k + 1)
-    ef_centre_if = pair.ef_if_at_fock(pair_qubit, k + 1)
-    node.namespace["ge_if_k"] = ge_if_k
-    node.namespace["ef_centre_if"] = ef_centre_if
+    # Centre IF for the sweep: ge IF shifted by chi_focka at Fock |k+1⟩ (k+1 photons in cavity)
+    centre_if = pair.ge_if_at_fock(pair_qubit, k + 1)
+    node.namespace["centre_if"] = centre_if
     node.namespace["ge_base_if"] = int(pair_qubit.xy.intermediate_frequency)
+
+    readout_threshold = pair_qubit.resonator.operations["readout"].threshold
 
     chi_hz = float(pair.chi) if (pair is not None and getattr(pair, "chi", None) is not None) else 0.0
 
@@ -105,7 +105,7 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
         "qubit": xr.DataArray(qubits.get_names()),
         "detuning": xr.DataArray(
             dfs,
-            attrs={"long_name": f"ef detuning at Fock {k + 1}", "units": "Hz"},
+            attrs={"long_name": f"ge detuning at Fock {k+1}", "units": "Hz"},
         ),
     }
 
@@ -131,12 +131,8 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
                         # -- Fock state preparation --------------------------
                         pair.fock_prep_qua(k + 1, qubit)
 
-                        # -- π_ge at chi_focka-shifted frequency ------------
-                        qubit.xy.update_frequency(ge_if_k)
-                        qubit.xy.play("x180")
-
-                        # -- Sweep ef around ef_chi_focka resonance --
-                        qubit.xy.update_frequency(ef_centre_if + f)
+                        # -- Sweep qubit ge around chi-shifted resonance -----
+                        qubit.xy.update_frequency(centre_if + f)
                         if op_len is not None:
                             qubit.xy.play(
                                 op,
@@ -148,10 +144,6 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
                                 op,
                                 amplitude_scale=node.parameters.operation_amplitude_factor,
                             )
-
-                        # -- Refocusing ge π: maps |e⟩→|g⟩ off-resonance, leaves |f⟩ untouched on-resonance --
-                        qubit.xy.update_frequency(ge_if_k)
-                        qubit.xy.play("x180")
 
                         # -- Readout ----------------------------------------
                         align(qubit.xy.name, qubit.resonator.name)
@@ -223,25 +215,24 @@ def load_data(node: QualibrationNode[Parameters, Quam]):
     node.namespace["qubits"] = get_qubits(node)
 
 
+
 # %% {Analyse_data}
 @node.run_action(skip_if=node.parameters.simulate)
 def analyse_data(node: QualibrationNode[Parameters, Quam]):
-    pair, pair_qubit, _, _ = _get_pair_components(node)
+    pair, pair_qubit, sideband_drive, _ = _get_pair_components(node)
     k = node.parameters.fock_level
-    ge_if_k = node.namespace.get("ge_if_k", pair.ge_if_at_fock(pair_qubit, k + 1))
-    ef_centre_if = node.namespace.get("ef_centre_if", pair.ef_if_at_fock(pair_qubit, k + 1))
+    centre_if = node.namespace.get("centre_if", pair.ge_if_at_fock(pair_qubit, k + 1))
     ge_base_if = node.namespace.get("ge_base_if", int(pair_qubit.xy.intermediate_frequency))
-    anharmonicity_estimate = ef_centre_if - ge_if_k
+    chi_k_estimate = centre_if - ge_base_if
+
+    chi = float(pair.chi) if getattr(pair, "chi", None) is not None else 0.0
+    chi_linear = (k + 1) * chi
 
     ds = node.results["ds_raw"]
     if node.parameters.use_state_discrimination and node.parameters.use_confusion_matrix_correction:
         ds = apply_confusion_matrix_correction(ds, node.namespace["qubits"])
         node.results["ds_raw"] = ds
-    ds_fit, fit_results = fit_raw_data(ds, node.parameters.frequency_span_in_mhz, node.parameters.use_state_discrimination)
-
-    bare_anharmonicity = float(pair_qubit.anharmonicity)
-    for res in fit_results.values():
-        res["ef_delta_f_focka_hz"] = anharmonicity_estimate + res["frequency_hz"] - bare_anharmonicity
+    ds_fit, fit_results = fit_raw_data(ds, node.parameters.frequency_span_in_mhz, node.parameters.use_state_discrimination, chi_k_estimate, chi_linear)
 
     node.results["ds_fit"] = ds_fit
     node.results["fit_results"] = fit_results
@@ -251,8 +242,8 @@ def analyse_data(node: QualibrationNode[Parameters, Quam]):
         status = "SUCCESS" if res["success"] else "FAIL"
         if res["success"]:
             log.info(
-                f"[{q}] {status}: ef_delta_f_focka = {res['ef_delta_f_focka_hz'] * 1e-3:.1f} kHz "
-                f"(ef peak detuning from center = {res['frequency_hz'] * 1e-3:.1f} kHz)"
+                f"[{q}] {status}: delta_f_focka = {res['delta_f_focka_hz'] * 1e-3:.1f} kHz "
+                f"(ge peak detuning from center = {res['frequency_hz'] * 1e-3:.1f} kHz)"
             )
         else:
             log.info(f"[{q}] {status}: fit failed")
@@ -270,13 +261,13 @@ def plot_data(node: QualibrationNode[Parameters, Quam]):
     ds = node.results.get("ds_fit", node.results.get("ds_raw"))
 
     pair, pair_qubit, _, _ = _get_pair_components(node)
+    centre_if = node.namespace.get("centre_if", pair.ge_if_at_fock(pair_qubit, k + 1))
     ge_base_if = node.namespace.get("ge_base_if", int(pair_qubit.xy.intermediate_frequency))
-    ef_centre_if = node.namespace.get("ef_centre_if", pair.ef_if_at_fock(pair_qubit, k + 1))
-    rf_center_hz = pair_qubit.xy.RF_frequency - ge_base_if + ef_centre_if
+    rf_center_hz = pair_qubit.xy.RF_frequency - ge_base_if + centre_if
 
-    fig = plot_raw_data_with_fit(ds, node.results["fit_results"], rf_center_hz, k + 1, node.parameters.mode_name)
+    fig = plot_raw_data_with_fit(ds, node.results["fit_results"], rf_center_hz, k, node.parameters.mode_name)
     plt.show()
-    node.results["figures"] = {f"f{k}g{k+1}_ef_spectroscopy": fig}
+    node.results["figures"] = {f"f{k}g{k+1}_ge_spectroscopy": fig}
 
 
 # %% {Update_state}
@@ -284,7 +275,10 @@ def plot_data(node: QualibrationNode[Parameters, Quam]):
 def update_state(node: QualibrationNode[Parameters, Quam]):
     k = node.parameters.fock_level
     tr_key = f"f{k}g{k+1}"
-    pair, _, _, _ = _get_pair_components(node)
+    pair, _, sideband_drive, _ = _get_pair_components(node)
+
+    chi = float(pair.chi) if getattr(pair, "chi", None) is not None else 0.0
+    chi_linear = (k + 1) * chi
 
     with node.record_state_updates():
         for q_name, res in node.results["fit_results"].items():
@@ -292,7 +286,13 @@ def update_state(node: QualibrationNode[Parameters, Quam]):
                 continue
             if tr_key not in pair.transitions:
                 pair.transitions[tr_key] = SidebandTransition()
-            pair.transitions[tr_key].ef_delta_f_focka = res["ef_delta_f_focka_hz"]
+            if k == 0:
+                # chi is the reference: update pair.chi to the absolute measured value
+                # and keep delta_f_focka = 0 by convention.
+                pair.chi = chi_linear + res["delta_f_focka_hz"]
+                pair.transitions[tr_key].delta_f_focka = 0.0
+            else:
+                pair.transitions[tr_key].delta_f_focka = res["delta_f_focka_hz"]
             break  # single sideband drive per mode
 
 

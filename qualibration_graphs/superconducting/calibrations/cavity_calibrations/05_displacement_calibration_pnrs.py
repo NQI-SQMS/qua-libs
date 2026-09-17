@@ -62,7 +62,7 @@ State updates:
 """
 
 node = QualibrationNode[Parameters, Quam](
-    name="06_displacement_calibration_pnrs",
+    name="05_displacement_calibration_pnrs",
     description=description,
     parameters=Parameters(),
 )

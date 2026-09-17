@@ -61,7 +61,7 @@ State update:
     - cavity_mode.cavity_mode_drive.RF_frequency  [Hz]
 """
 
-node = QualibrationNode[Parameters, Quam](name="02_cavity_mode_spectroscopy", description=description, parameters=Parameters())
+node = QualibrationNode[Parameters, Quam](name="01_cavity_mode_spectroscopy", description=description, parameters=Parameters())
 
 
 @node.run_action(skip_if=node.modes.external)

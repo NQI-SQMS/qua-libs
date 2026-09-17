@@ -47,7 +47,7 @@ Prerequisites:
 """
 
 node = QualibrationNode[Parameters, Quam](
-    name="15_qubit_gef_thresholds",
+    name="14_qubit_gef_thresholds",
     description=description,
     parameters=Parameters(),
 )
@@ -70,7 +70,7 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
     qubit_list = list(qubits)
     if len(qubit_list) != 1:
         raise ValueError(
-            f"15_qubit_gef_thresholds expects exactly one qubit, got {len(qubit_list)}."
+            f"14_qubit_gef_thresholds expects exactly one qubit, got {len(qubit_list)}."
         )
     qubit = qubit_list[0]
     node.namespace["qubit"] = qubit

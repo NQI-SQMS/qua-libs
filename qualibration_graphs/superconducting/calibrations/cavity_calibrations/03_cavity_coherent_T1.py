@@ -71,7 +71,7 @@ State updates:
 """
 
 node = QualibrationNode[Parameters, Quam](
-    name="04_cavity_coherent_T1",
+    name="03_cavity_coherent_T1",
     description=description,
     parameters=Parameters(),
 )

@@ -44,7 +44,7 @@ with QualibrationGraph.build(
     qubits = graph.parameters.qubits
     mode = graph.parameters.mode_name
 
-    n_spec = library.nodes["07_fNgN1_spectroscopy"].copy(
+    n_spec = library.nodes["06_fNgN1_spectroscopy"].copy(
         name="fNgN1_spectroscopy",
         qubits=qubits,
         mode_name=mode,
@@ -55,7 +55,7 @@ with QualibrationGraph.build(
         operation_len_in_ns=20_000,
         num_shots=500,
     )
-    n_rabi = library.nodes["07b_fNgN1_time_rabi"].copy(
+    n_rabi = library.nodes["06b_fNgN1_time_rabi"].copy(
         name="fNgN1_time_rabi",
         qubits=qubits,
         mode_name=mode,

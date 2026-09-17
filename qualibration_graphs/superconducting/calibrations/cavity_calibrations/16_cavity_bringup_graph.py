@@ -37,7 +37,7 @@ with QualibrationGraph.build(
 
     mode = graph.parameters.cavity_mode_name
 
-    cav_spec = library.nodes["02_cavity_mode_spectroscopy"].copy(
+    cav_spec = library.nodes["01_cavity_mode_spectroscopy"].copy(
         name="cavity_mode_spectroscopy",
         mode_name=mode,
         frequency_span_in_mhz=25.0,
@@ -53,7 +53,7 @@ with QualibrationGraph.build(
     )
     graph.add_node(cav_spec)
 
-    displ = library.nodes["03_displacement_calibration_vacuum"].copy(
+    displ = library.nodes["02_displacement_calibration_vacuum"].copy(
         name="displacement_calibration",
         mode_name=mode,
         amp_min=-4.0,
@@ -74,7 +74,7 @@ with QualibrationGraph.build(
         max_iterations=graph.parameters.max_displacement_vacuum_iterations,
     )
 
-    cav_t1 = library.nodes["04_cavity_coherent_T1"].copy(
+    cav_t1 = library.nodes["03_cavity_coherent_T1"].copy(
         name="cavity_T1",
         mode_name=mode,
         min_wait_time_in_ns=40,
@@ -88,7 +88,7 @@ with QualibrationGraph.build(
     )
     graph.add_node(cav_t1)
 
-    cav_t2 = library.nodes["08_cavity_coherent_T2"].copy(
+    cav_t2 = library.nodes["07_cavity_coherent_T2"].copy(
         name="cavity_T2",
         mode_name=mode,
         min_wait_time_in_ns=40,
@@ -102,7 +102,7 @@ with QualibrationGraph.build(
     )
     graph.add_node(cav_t2)
 
-    parity = library.nodes["09_parity_time_measurement"].copy(
+    parity = library.nodes["08_parity_time_measurement"].copy(
         name="parity_time_measurement",
         mode_name=mode,
         min_delay_ns=16,
@@ -115,7 +115,7 @@ with QualibrationGraph.build(
     )
     graph.add_node(parity)
 
-    fock1_t1 = library.nodes["11_cavity_fock1_T1"].copy(
+    fock1_t1 = library.nodes["10_cavity_fock1_T1"].copy(
         name="fock1_T1",
         mode_name=mode,
         min_wait_time_in_ns=40,
@@ -130,7 +130,7 @@ with QualibrationGraph.build(
     )
     graph.add_node(fock1_t1)
 
-    fock1_t2 = library.nodes["12_cavity_fock1_T2"].copy(
+    fock1_t2 = library.nodes["11_cavity_fock1_T2"].copy(
         name="fock1_T2",
         mode_name=mode,
         min_wait_time_in_ns=40,

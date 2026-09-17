@@ -79,7 +79,7 @@ class RamseyFitParameters:
 
 
 node = QualibrationNode[Parameters, Quam](
-    name="07c_fNgN1_ramsey",
+    name="06c_fNgN1_ramsey",
     description=description,
     parameters=Parameters(),
 )
