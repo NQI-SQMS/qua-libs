@@ -8,14 +8,12 @@ from qm.qua import *
 
 from qualang_tools.multi_user import qm_session
 from qualang_tools.results import progress_counter
-from qualang_tools.units import unit
 
 from qualibrate import QualibrationNode
 from quam_config import Quam
 from qualibration_libs.data import XarrayDataFetcher
 from qualibration_libs.parameters import get_qubits
 from qualibration_libs.runtime import simulate_and_plot
-from quam_builder.architecture.superconducting.qubit_pair.cavity_transmon_pair import SidebandTransition
 from calibration_utils.shared import _get_pair_components
 from calibration_utils.iq_blobs.analysis import (
     process_raw_dataset,
@@ -23,40 +21,41 @@ from calibration_utils.iq_blobs.analysis import (
     log_fitted_results,
 )
 from calibration_utils.iq_blobs.plotting import plot_iq_blobs, plot_confusion_matrices
-from calibration_utils.fNgN1_ge_iq_blobs import Parameters
+from calibration_utils.coherent_ge_iq_blobs import Parameters
 
 # %% {Node initialisation}
 description = """
-        ge IQ BLOBS AT FOCK |n⟩
+        ge IQ BLOBS WITH COHERENT (DISPLACED) CAVITY STATE
 
-Measures the qubit g/e IQ blobs while the Alice cavity is prepared in Fock state
-|fock_level+1⟩.  Because the large dispersive shift (χ ≈ −282 MHz) shifts the
-readout resonator IQ response when Alice has photons, the vacuum-calibrated
-threshold is invalid.  This node calibrates the correct ge discrimination threshold
-for use by node 26e (ge spectroscopy at Fock k).
+Measures the qubit g/e IQ blobs while the cavity is prepared in a coherent state
+|α⟩ via a displacement pulse.  When the cavity has photons the readout resonator
+IQ response shifts, causing the g blob to migrate and invalidating the vacuum-
+calibrated threshold.  Unlike node 26d (which calibrates per Fock level), this
+node calibrates a single pair-level threshold suitable for experiments where the
+cavity holds a coherent state (e.g. Wigner tomography, cavity T1/T2 at finite α).
 
 Sequence (per shot):
-  — |g, k+1⟩ blob —
-  1. Fock prep: π_ge → π_ef → sideband_pi(f{j}g{j+1}) for j=0…k → Alice |k+1⟩, qubit |g⟩.
+  — |g, α⟩ blob —
+  1. Displace cavity to |α⟩.
   2. Measure resonator → Ig, Qg.
   3. Reset cavity + thermalize qubit.
 
-  — |e, k+1⟩ blob —
-  4. Same Fock prep → Alice |k+1⟩, qubit |g⟩.
-  5. π_ge at chi-shifted ge IF (accounting for (k+1)×χ shift).
+  — |e, α⟩ blob —
+  4. Displace cavity to |α⟩.
+  5. π_ge at the vacuum ge IF (photon number is not fixed for a coherent state).
   6. Measure resonator → Ie, Qe.
   7. Reset cavity + thermalize qubit.
 
 Prerequisites:
-    - Calibrated ge and ef transitions (nodes 04b, 13).
-    - Calibrated sideband frequency and π-pulse for transitions 0…fock_level (nodes 26, 26b).
+    - Calibrated ge transition (node 04b).
+    - Calibrated displacement pulse amplitude (node 22).
 
 State update:
-    - cavity_transmon_pairs["{qubit}_{mode}"].transitions["f{k}g{k+1}"].ge_iq_threshold
+    - cavity_transmon_pairs["{qubit}_{mode}"].ge_iq_threshold_displaced
 """
 
 node = QualibrationNode[Parameters, Quam](
-    name="07d_fNgN1_ge_iq_blobs",
+    name="06j_coherent_ge_iq_blobs",
     description=description,
     parameters=Parameters(),
 )
@@ -65,8 +64,8 @@ node = QualibrationNode[Parameters, Quam](
 @node.run_action(skip_if=node.modes.external)
 def custom_param(node: QualibrationNode[Parameters, Quam]):
     """Debugging / local overrides."""
-    # node.parameters.fock_level = 0
     # node.parameters.mode_name = "alice"
+    # node.parameters.displacement_alpha = 3.0
     pass
 
 
@@ -79,17 +78,13 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
     node.namespace["qubits"] = qubits = get_qubits(node)
     num_qubits = len(qubits)
 
-    k = node.parameters.fock_level
     n_runs = node.parameters.num_shots
 
     pair, pair_qubit, sideband_drive, cav_mode = _get_pair_components(node)
 
-    # ge IF when Alice has k+1 photons — used for the x180 in the |e⟩ blob
-    ge_if_k1 = pair.ge_if_at_fock(pair_qubit, k + 1)
-
     chi_hz = float(pair.chi) if (pair is not None and getattr(pair, "chi", None) is not None) else 0.0
 
-    # Resolve displacement amplitude scale (used when preparation_type='displacement')
+    # Resolve displacement amplitude scale
     _AMP_MAX = 2.0 - 2**-16
     alpha_max = 1.0
     pairs = getattr(node.machine, "cavity_transmon_pairs", {})
@@ -99,7 +94,7 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
                 alpha_max = float(_pair.displacement_alpha_max)
             break
     amplitude_scale = node.parameters.displacement_alpha / alpha_max
-    if node.parameters.preparation_type == "displacement" and abs(amplitude_scale) > _AMP_MAX:
+    if abs(amplitude_scale) > _AMP_MAX:
         raise ValueError(
             f"displacement_alpha={node.parameters.displacement_alpha} / "
             f"alpha_max={alpha_max} = {amplitude_scale:.4f} exceeds the QUA "
@@ -137,14 +132,11 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
                 save(n, n_st)
 
                 for i, qubit in multiplexed_qubits.items():
-                    # ── |g, k+1⟩ blob ──────────────────────────────────────
-                    if node.parameters.preparation_type == "sideband":
-                        pair.fock_prep_qua(k + 1, qubit)
-                    else:
-                        cav_mode.cavity_mode_drive.play(
-                            "displacement",
-                            amplitude_scale=node.namespace["amplitude_scale"],
-                        )
+                    # ── |g, α⟩ blob ────────────────────────────────────────
+                    cav_mode.cavity_mode_drive.play(
+                        "displacement",
+                        amplitude_scale=node.namespace["amplitude_scale"],
+                    )
 
                     align(qubit.xy.name, qubit.resonator.name)
                     qubit.resonator.measure(
@@ -154,7 +146,7 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
                     save(I_g[i], I_g_st[i])
                     save(Q_g[i], Q_g_st[i])
 
-                    # Reset cavity + qubit before second Fock prep
+                    # Reset cavity + qubit before second preparation
                     if cavity_therm_clk is not None and node.parameters.cavity_reset_type == "thermal":
                         if not node.parameters.simulate:
                             cav_mode.wait(cavity_therm_clk)
@@ -172,17 +164,14 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
                         )
                     qubit.xy.wait(2 * qubit.thermalization_time // 4)
 
-                    # ── |e, k+1⟩ blob ──────────────────────────────────────
-                    if node.parameters.preparation_type == "sideband":
-                        pair.fock_prep_qua(k + 1, qubit)
-                    else:
-                        cav_mode.cavity_mode_drive.play(
-                            "displacement",
-                            amplitude_scale=node.namespace["amplitude_scale"],
-                        )
+                    # ── |e, α⟩ blob ────────────────────────────────────────
+                    cav_mode.cavity_mode_drive.play(
+                        "displacement",
+                        amplitude_scale=node.namespace["amplitude_scale"],
+                    )
 
-                    # π_ge at the chi-shifted ge frequency with k+1 Alice photons
-                    qubit.xy.update_frequency(ge_if_k1)
+                    # π_ge at the vacuum ge frequency — photon number is not
+                    # fixed for a coherent state, so no chi-shift correction.
                     qubit.xy.play("x180")
 
                     align(qubit.xy.name, qubit.resonator.name)
@@ -274,11 +263,10 @@ def analyse_data(node: QualibrationNode[Parameters, Quam]):
 # %% {Plot_data}
 @node.run_action(skip_if=node.parameters.simulate)
 def plot_data(node: QualibrationNode[Parameters, Quam]):
-    k = node.parameters.fock_level
     fig_iq = plot_iq_blobs(node.results["ds_raw"], node.namespace["qubits"], node.results["ds_fit"])
     fig_confusion = plot_confusion_matrices(node.results["ds_raw"], node.namespace["qubits"], node.results["ds_fit"])
     for fig in (fig_iq, fig_confusion):
-        fig.suptitle(f"ge IQ blobs at Fock |{k + 1}⟩ — {node.parameters.mode_name}")
+        fig.suptitle(f"ge IQ blobs — coherent state |α={node.parameters.displacement_alpha}⟩ — {node.parameters.mode_name}")
     plt.show()
     node.results["figures"] = {"iq_blobs": fig_iq, "confusion_matrix": fig_confusion}
 
@@ -286,8 +274,6 @@ def plot_data(node: QualibrationNode[Parameters, Quam]):
 # %% {Update_state}
 @node.run_action(skip_if=node.parameters.simulate)
 def update_state(node: QualibrationNode[Parameters, Quam]):
-    k = node.parameters.fock_level
-    tr_key = f"f{k}g{k+1}"
     pair, pair_qubit, _, _ = _get_pair_components(node)
     operation = pair_qubit.resonator.operations[node.parameters.operation]
 
@@ -295,11 +281,9 @@ def update_state(node: QualibrationNode[Parameters, Quam]):
         for q_name, res in node.results["fit_results"].items():
             if not res["success"]:
                 continue
-            if tr_key not in pair.transitions:
-                pair.transitions[tr_key] = SidebandTransition()
             # Convert from analysis voltage units to QUA demod units (same
-            # conversion as in 07_iq_blobs update_state)
-            pair.transitions[tr_key].ge_iq_threshold = (
+            # conversion as in 07_iq_blobs / 26d update_state)
+            pair.ge_iq_threshold_displaced = (
                 float(res["ge_threshold"]) * operation.length / 2**12
             )
             break  # single sideband drive per mode

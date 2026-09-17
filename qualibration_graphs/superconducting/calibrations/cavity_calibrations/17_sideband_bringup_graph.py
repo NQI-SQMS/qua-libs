@@ -46,7 +46,7 @@ with QualibrationGraph.build(
     qubits = graph.parameters.qubits
     mode = graph.parameters.mode_name
 
-    n_spec = library.nodes["07_fNgN1_spectroscopy"].copy(
+    n_spec = library.nodes["06_fNgN1_spectroscopy"].copy(
         name="fNgN1_spectroscopy",
         qubits=qubits,
         mode_name=mode,
@@ -57,7 +57,7 @@ with QualibrationGraph.build(
         operation_len_in_ns=20_000,
         num_shots=500,
     )
-    n_rabi = library.nodes["07b_fNgN1_time_rabi"].copy(
+    n_rabi = library.nodes["06b_fNgN1_time_rabi"].copy(
         name="fNgN1_time_rabi",
         qubits=qubits,
         mode_name=mode,
@@ -68,7 +68,7 @@ with QualibrationGraph.build(
         num_shots=100,
         cavity_thermalization_time_ns=200_000,
     )
-    n_ramsey = library.nodes["07c_fNgN1_ramsey"].copy(
+    n_ramsey = library.nodes["06c_fNgN1_ramsey"].copy(
         name="fNgN1_ramsey",
         qubits=qubits,
         mode_name=mode,
@@ -79,7 +79,7 @@ with QualibrationGraph.build(
         artificial_detuning_hz=1e6,
         num_shots=200,
     )
-    n_ge_spec = library.nodes["07e_fNgN1_qubit_ge_spectroscopy"].copy(
+    n_ge_spec = library.nodes["06e_fNgN1_qubit_ge_spectroscopy"].copy(
         name="fNgN1_ge_spectroscopy",
         qubits=qubits,
         mode_name=mode,
@@ -90,7 +90,7 @@ with QualibrationGraph.build(
         num_shots=300,
         cavity_reset_type="thermal",
     )
-    n_ef_spec = library.nodes["07g_fNgN1_qubit_ef_spectroscopy"].copy(
+    n_ef_spec = library.nodes["06g_fNgN1_qubit_ef_spectroscopy"].copy(
         name="fNgN1_ef_spectroscopy",
         qubits=qubits,
         mode_name=mode,

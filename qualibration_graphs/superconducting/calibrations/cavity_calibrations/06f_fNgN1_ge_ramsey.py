@@ -69,7 +69,7 @@ State update:
 
 
 node = QualibrationNode[Parameters, Quam](
-    name="07f_fNgN1_ge_ramsey",
+    name="06f_fNgN1_ge_ramsey",
     description=description,
     parameters=Parameters(),
 )

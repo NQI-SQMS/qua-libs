@@ -16,14 +16,15 @@ from quam_config import Quam
 from qualibration_libs.data import XarrayDataFetcher
 from qualibration_libs.parameters import get_qubits
 from qualibration_libs.runtime import simulate_and_plot
-from quam_builder.architecture.superconducting.qubit_pair.cavity_transmon_pair import SidebandTransition
-from calibration_utils.fNgN1_ef_ramsey import Parameters
-from calibration_utils.ramsey import (
+from calibration_utils.fNgN1_time_rabi import (
+    Parameters,
+    FitParameters,
     process_raw_dataset,
     fit_raw_data,
     log_fitted_results,
     plot_raw_data_with_fit,
 )
+from quam_builder.architecture.superconducting.qubit_pair.cavity_transmon_pair import SidebandTransition
 from calibration_utils.shared import (
     apply_confusion_matrix_correction,
     _get_pair_components,
@@ -31,43 +32,35 @@ from calibration_utils.shared import (
 
 # %% {Node initialisation}
 description = """
-        ef RAMSEY AT FOCK |n⟩ — Kerr refinement of ef_delta_f_focka
+        SIDEBAND TIME RABI - generalised to any |n⟩ → |n+1⟩ transition
 
-Performs a Ramsey experiment on the qubit ef transition while the cavity is in Fock
-state |fock_level⟩.  The fitted oscillation frequency reveals the residual detuning of
-the ef drive from the true ef resonance at this Fock level.  This captures the Kerr
-nonlinearity that the chi-linear approximation misses at higher photon numbers.
-
-Both signs of the artificial detuning ±δ are swept so the frequency correction is
-unambiguous:
-    f_obs±  =  |f_drive - f_ef_focka ± δ|
-    correction  =  (f_obs+ - f_obs-) / 2   →   ef_delta_f_focka -= correction
+Sweeps the sideband drive duration while the qubit is in |f⟩ and the cavity in
+Fock |fock_level⟩.  A Rabi-like oscillation is observed; the π-pulse duration is
+extracted from the first minimum of the fitted sinusoid.
 
 Sequence:
-  0. Cavity + qubit reset (thermal or active sideband).
+  0. Thermalize cavity and qubit.
   1. [Fock prep] For j = 0 … fock_level-1:
-       π_ge → π_ef → sideband_pi(f{j}g{j+1}) → cavity |j+1⟩, qubit |g⟩.
-  2. π_ge at delta_f_focka-shifted frequency → qubit |e⟩ with cavity |fock_level⟩.
-  3. π/2 ef pulse at ef_delta_f_focka-shifted frequency.
-  4. Wait τ + virtual frame rotation (±δ).
-  5. π/2 ef pulse.
-  6. Refocusing π_ge at chi_focka-shifted frequency: maps |e⟩→|g⟩ off-resonance, leaves |f⟩ untouched on-resonance.
-  7. Measure qubit state.
+       π_ge → π_ef → sideband_pi(f{j}g{j+1}) → cavity in |j+1⟩, qubit in |g⟩.
+  2. π_ge  →  |e⟩
+  3. π_ef  →  |f⟩
+  4. Play f{k}g{k+1} sideband pulse with swept duration.
+  5. π_ef  (back-swap)
+  6. Measure qubit state.
 
 Prerequisites:
-    - Calibrated delta_f_focka (nodes 26e/26f, fock_level=k).
-    - Calibrated ef_delta_f_focka (node 26g, fock_level=k).
-    - Calibrated ef π-pulse duration (nodes 04b, 13).
-    - For fock_level > 0: calibrated sideband transitions 0…fock_level-1.
+    - Calibrated ge and ef transitions (nodes 04b, 13).
+    - Calibrated sideband frequency for this transition (node 26, fock_level=k).
+    - For fock_level > 0: calibrated sideband pulses for transitions 0…fock_level-1.
 
 State update:
-    - cavity_transmon_pairs["{qubit}_{mode}"].transitions["f{k}g{k+1}"].ef_delta_f_focka
-      (refined with Kerr correction)
+    - cavity_transmon_pairs["{qubit}_{mode}"].sideband_drive.operations["f{k}g{k+1}_pi"].length
+    - cavity_transmon_pairs["{qubit}_{mode}"].transitions["f{k}g{k+1}"].pi_flat_top_length_ns
 """
 
 
 node = QualibrationNode[Parameters, Quam](
-    name="07h_fNgN1_ef_ramsey",
+    name="06b_fNgN1_time_rabi",
     description=description,
     parameters=Parameters(),
 )
@@ -77,7 +70,6 @@ node = QualibrationNode[Parameters, Quam](
 def custom_param(node: QualibrationNode[Parameters, Quam]):
     """Debugging / local overrides."""
     # node.parameters.fock_level = 1
-    # node.parameters.mode_name  = "alice"
     pass
 
 
@@ -91,33 +83,24 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
     node.namespace["qubits"] = qubits = get_qubits(node)
     num_qubits = len(qubits)
 
-    k = node.parameters.fock_level
     n_avg = node.parameters.num_shots
-    idle_times_cc = (
-        np.linspace(
-            node.parameters.min_wait_ns,
-            node.parameters.max_wait_ns,
-            node.parameters.num_wait_points,
-        )
-        // 4
-    ).astype(int)
-    idle_times_ns = idle_times_cc * 4
+    durations_ns = np.arange(
+        node.parameters.min_duration_ns,
+        node.parameters.max_duration_ns,
+        node.parameters.duration_step_ns,
+    )
+    durations_cc = (durations_ns // 4).astype(int)
 
+    k = node.parameters.fock_level
     pair, pair_qubit, sideband_drive, cav_mode = _get_pair_components(node)
 
-    ge_if_k = pair.ge_if_at_fock(pair_qubit, k + 1)
-    ef_if_k = pair.ef_if_at_fock(pair_qubit, k + 1)
-    node.namespace["ge_if_k"] = ge_if_k
-    node.namespace["ef_if_k"] = ef_if_k
+    # Set the sideband drive to the calibrated transition frequency
+    centre_rf = pair.get_transition_rf(k)
+    if_offset = int(centre_rf - sideband_drive.RF_frequency)
+    target_if = int(sideband_drive.intermediate_frequency) + if_offset
 
-    # π/2 ef duration in clock cycles (half the calibrated ef pi pulse)
-    ef_pi_ns = int(pair_qubit.xy.operations["EF_x180"].length)
-    ef_pi2_cc = max(ef_pi_ns // 8, 4)
-
-    detuning_hz = float(node.parameters.frequency_detuning_in_mhz) * 1e6
-    detuning_factor = detuning_hz * 1e-9       # GHz = cycles per ns
-    detuning_factor_neg = -detuning_factor
-    detuning_signs = [-1, 1]
+    ge_if_k = pair.ge_if_at_fock(pair_qubit, k)
+    ef_if_k = pair.ef_if_at_fock(pair_qubit, k)
 
     chi_hz = float(pair.chi) if (pair is not None and getattr(pair, "chi", None) is not None) else 0.0
 
@@ -129,21 +112,21 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
 
     node.namespace["sweep_axes"] = {
         "qubit": xr.DataArray(qubits.get_names()),
-        "idle_time": xr.DataArray(
-            idle_times_ns,
-            attrs={"long_name": f"Ramsey wait time at Fock {k}", "units": "ns"},
-        ),
-        "detuning_signs": xr.DataArray(
-            detuning_signs,
-            attrs={"long_name": "detuning sign"},
+        "duration_cc": xr.DataArray(
+            durations_cc,
+            attrs={"long_name": f"f{k}g{k+1} pulse duration", "units": "clock cycles"},
         ),
     }
+
+    # Cavity thermalization override: use explicit wait if provided, otherwise delegate to cav_mode.reset.
+    if node.parameters.cavity_thermalization_time_ns is not None:
+        cavity_therm_clk = int(min(max(node.parameters.cavity_thermalization_time_ns // 4, 4), 2_500_000_000))
+    else:
+        cavity_therm_clk = None
 
     with program() as node.namespace["qua_program"]:
         n = declare(int)
         t = declare(int)
-        phi = declare(fixed)
-        detuning_sign = declare(int)
         n_st = declare_stream()
 
         I, I_st, Q, Q_st, _, _ = node.machine.declare_qua_variables()
@@ -158,44 +141,41 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
             with for_(n, 0, n < n_avg, n + 1):
                 save(n, n_st)
 
-                with for_each_(t, idle_times_cc):
-                    with for_(*from_array(detuning_sign, detuning_signs)):
-                        for i, qubit in multiplexed_qubits.items():
-                            # -- Fock state preparation --------------------------
-                            pair.fock_prep_qua(k + 1, qubit)
+                with for_(*from_array(t, durations_cc)):
+                    for i, qubit in multiplexed_qubits.items():
+                        # -- Fock state preparation --------------------------
+                        pair.fock_prep_qua(k, qubit)
 
-                            # -- π_ge at chi_focka-shifted frequency ------------
-                            qubit.xy.update_frequency(ge_if_k)
-                            qubit.xy.play("x180")
+                        # -- Prepare qubit in |f⟩ at Fock-k-shifted frequencies -
+                        qubit.xy.update_frequency(ge_if_k)
+                        qubit.xy.play("x180")
+                        qubit.xy.update_frequency(ef_if_k)
+                        qubit.xy.play("EF_x180")
 
-                            # -- ef Ramsey --------------------------------------
-                            qubit.xy.update_frequency(ef_if_k)
-                            reset_frame(qubit.xy.name)
-                            qubit.xy.play("EF_x180", duration=ef_pi2_cc)
+                        # -- Time Rabi sweep --------------------------------
+                        sideband_drive.update_frequency(target_if)
+                        align(qubit.xy.name, sideband_drive.name)
+                        pair.play_sideband_flattop(flat_top_duration_clk=t)
 
-                            qubit.xy.wait(t)
-                            with if_(detuning_sign == 1):
-                                assign(phi, Cast.mul_fixed_by_int(detuning_factor, 4 * t))
-                            with else_():
-                                assign(phi, Cast.mul_fixed_by_int(detuning_factor_neg, 4 * t))
-                            frame_rotation_2pi(phi, qubit.xy.name)
+                        # -- Back-swap --------------------------------------
+                        align(sideband_drive.name, qubit.xy.name)
+                        qubit.xy.update_frequency(ef_if_k)
+                        qubit.xy.play("EF_x180")
 
-                            qubit.xy.play("EF_x180", duration=ef_pi2_cc)
+                        # -- Readout ----------------------------------------
+                        align(qubit.xy.name, qubit.resonator.name)
+                        qubit.readout_state(
+                            state[i] if node.parameters.use_state_discrimination else None,
+                            I=I[i], Q=Q[i], I_st=I_st[i], Q_st=Q_st[i],
+                            state_st=state_st[i] if node.parameters.use_state_discrimination else None,
+                            threshold=displaced_threshold,
+                        )
 
-                            # -- Refocusing ge π: maps |e⟩→|g⟩ off-resonance, leaves |f⟩ untouched on-resonance --
-                            qubit.xy.update_frequency(ge_if_k)
-                            qubit.xy.play("x180")
-
-                            # -- Readout ----------------------------------------
-                            align(qubit.xy.name, qubit.resonator.name)
-                            qubit.readout_state(
-                                state[i] if node.parameters.use_state_discrimination else None,
-                                I=I[i], Q=Q[i], I_st=I_st[i], Q_st=Q_st[i],
-                                state_st=state_st[i] if node.parameters.use_state_discrimination else None,
-                                threshold=displaced_threshold,
-                            )
-
-                            # -- Cavity + qubit reset ----------------------------
+                        # -- Reset cavity and qubit -------------------------
+                        if cavity_therm_clk is not None and node.parameters.cavity_reset_type == "thermal":
+                            if not node.parameters.simulate:
+                                cav_mode.wait(cavity_therm_clk)
+                        else:
                             cav_mode.reset(
                                 node.parameters.cavity_reset_type,
                                 node.parameters.simulate,
@@ -207,18 +187,17 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
                                 chi_hz=chi_hz,
                                 pair=pair,
                             )
-                            qubit.xy.wait(2 * qubit.thermalization_time // 4)
+                        qubit.xy.wait(2 * qubit.thermalization_time // 4)
 
-                        align()
+                    align()
 
         with stream_processing():
             n_st.save("n")
             for i in range(num_qubits):
-                # Innermost loop: detuning_signs; outer loop: idle_time
-                I_st[i].buffer(len(detuning_signs)).buffer(len(idle_times_cc)).average().save(f"I{i + 1}")
-                Q_st[i].buffer(len(detuning_signs)).buffer(len(idle_times_cc)).average().save(f"Q{i + 1}")
+                I_st[i].buffer(len(durations_cc)).average().save(f"I{i + 1}")
+                Q_st[i].buffer(len(durations_cc)).average().save(f"Q{i + 1}")
                 if node.parameters.use_state_discrimination:
-                    state_st[i].buffer(len(detuning_signs)).buffer(len(idle_times_cc)).average().save(f"state{i + 1}")
+                    state_st[i].buffer(len(durations_cc)).average().save(f"state{i + 1}")
 
 
 # %% {Simulate}
@@ -261,13 +240,15 @@ def load_data(node: QualibrationNode[Parameters, Quam]):
 @node.run_action(skip_if=node.parameters.simulate)
 def analyse_data(node: QualibrationNode[Parameters, Quam]):
     node.results["ds_raw"] = process_raw_dataset(node.results["ds_raw"], node)
+    if node.parameters.use_state_discrimination and node.parameters.use_confusion_matrix_correction:
+        node.results["ds_raw"] = apply_confusion_matrix_correction(node.results["ds_raw"], node.namespace["qubits"])
     node.results["ds_fit"], fit_results = fit_raw_data(node.results["ds_raw"], node)
-    node.results["fit_results"] = {q: asdict(v) for q, v in fit_results.items()}
+    node.results["fit_results"] = {k: asdict(v) for k, v in fit_results.items()}
 
     log_fitted_results(node.results["fit_results"], log_callable=node.log)
     node.outcomes = {
-        q: ("successful" if res["success"] else "failed")
-        for q, res in node.results["fit_results"].items()
+        q_name: ("successful" if res["success"] else "failed")
+        for q_name, res in node.results["fit_results"].items()
     }
 
 
@@ -279,9 +260,12 @@ def plot_data(node: QualibrationNode[Parameters, Quam]):
         node.results["ds_raw"],
         node.namespace["qubits"],
         node.results["ds_fit"],
+        fit_results=node.results["fit_results"],
+        mode_name=node.parameters.mode_name,
     )
+    fig.suptitle(f"Sideband time Rabi f{k}g{k+1} — {node.parameters.mode_name}")
     plt.show()
-    node.results["figures"] = {f"f{k}g{k+1}_ef_ramsey": fig}
+    node.results["figures"] = {f"f{k}g{k+1}_time_rabi": fig}
 
 
 # %% {Update_state}
@@ -289,18 +273,24 @@ def plot_data(node: QualibrationNode[Parameters, Quam]):
 def update_state(node: QualibrationNode[Parameters, Quam]):
     k = node.parameters.fock_level
     tr_key = f"f{k}g{k+1}"
-    pair, pair_qubit, _, _ = _get_pair_components(node)
+    pair, _, sideband_drive, _ = _get_pair_components(node)
 
     with node.record_state_updates():
         for q_name, res in node.results["fit_results"].items():
             if not res["success"]:
                 continue
+            pi_ns = int(round(res["pi_duration_ns"]))
+            # Update ramp length if explicitly provided in parameters.
+            ramp_length_ns = node.parameters.ramp_length_ns
+            if ramp_length_ns is not None:
+                sideband_drive.operations["sideband_ramp_up"].length = ramp_length_ns
+            ramp_ns = sideband_drive.operations["sideband_ramp_up"].length
+            # Keep sideband_square.length in sync (used as default duration).
+            sideband_drive.operations["sideband_square"].length = pi_ns
             if tr_key not in pair.transitions:
                 pair.transitions[tr_key] = SidebandTransition()
-            current = pair.transitions[tr_key].ef_delta_f_focka
-            if current is None:
-                current = 0.0
-            pair.transitions[tr_key].ef_delta_f_focka = current - res["freq_offset"]
+            pair.transitions[tr_key].pi_flat_top_length_ns = pi_ns
+            pair.transitions[tr_key].rabi_rate_hz = res.get("rabi_rate_hz")
             break  # single sideband drive per mode
 
 

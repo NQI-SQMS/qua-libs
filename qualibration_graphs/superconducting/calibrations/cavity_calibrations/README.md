@@ -10,52 +10,52 @@ The qubit-cavity system targeted by these nodes consists of a superconducting tr
 
 | Node | File | Purpose |
 |------|------|---------|
-| 02 | `02_cavity_mode_spectroscopy.py` | Find the bare cavity resonance frequency via dispersive detection |
-| 03 | `03_displacement_calibration_vacuum.py` | Calibrate the displacement drive amplitude for the vacuum state |
-| 04 | `04_cavity_coherent_T1.py` | Measure T₁ of a coherent cavity state (Gumbel decay) |
-| 05 | `05_photon_number_resolved_spectroscopy.py` | Map χ per Fock level via photon-number-resolved qubit spectroscopy |
-| 06 | `06_displacement_calibration_pnrs.py` | Refine displacement calibration using photon-number-resolved spectroscopy |
-| 07 | `07_fNgN1_spectroscopy.py` | Spectroscopy of the |f,N⟩ ↔ |g,N+1⟩ sideband (f0g1, f1g2, …) |
-| 07a | `07a_dispersive_shift.py` | Measure the dispersive shift χ (qubit GE transition) |
-| 07b | `07b_dispersive_shift_gef.py` | Measure χ for GEF levels (qubit in |e⟩ or |f⟩) |
-| 07b | `07b_fNgN1_time_rabi.py` | Time-domain Rabi on the |f,N⟩ ↔ |g,N+1⟩ sideband |
-| 07c | `07c_fNgN1_ramsey.py` | Ramsey experiment conditioned on cavity photon number |
-| 07d | `07d_fNgN1_ge_iq_blobs.py` | IQ blobs for GE discriminator conditioned on Fock state N |
-| 07e | `07e_fNgN1_qubit_ge_spectroscopy.py` | Qubit GE spectroscopy conditioned on cavity Fock state N |
-| 07f | `07f_fNgN1_ge_ramsey.py` | GE Ramsey conditioned on cavity Fock state N |
-| 07g | `07g_fNgN1_qubit_ef_spectroscopy.py` | Qubit EF spectroscopy conditioned on cavity Fock state N |
-| 07h | `07h_fNgN1_ef_ramsey.py` | EF Ramsey conditioned on cavity Fock state N |
-| 07i | `07i_fNgN1_resonator_spectroscopy.py` | Readout resonator spectroscopy conditioned on cavity Fock state N |
-| 07j | `07j_coherent_ge_iq_blobs.py` | IQ blobs for GE discriminator in presence of a coherent cavity state |
-| 08 | `08_cavity_coherent_T2.py` | Measure T₂ of a coherent cavity state (Ramsey-style) |
-| 09 | `09_parity_time_measurement.py` | Calibrate the parity-time t_parity for Wigner tomography |
-| 10 | `10_displacement_wigner_calibration.py` | Calibrate displacement using Wigner function extremum |
-| 11 | `11_cavity_fock1_T1.py` | Measure T₁ of the |1⟩ Fock state (prepared via sideband π) |
-| 12 | `12_cavity_fock1_T2.py` | Measure T₂ of the |1⟩ Fock state (Ramsey-style) |
-| 13 | `13_cavity_reset_test.py` | Verify cavity active reset fidelity |
-| 14 | `14_wigner_tomography_2d.py` | Full 2D Wigner function tomography with MLE reconstruction |
-| 15 | `15_qubit_gef_thresholds.py` | Calibrate GEF readout thresholds via LDA on IQ data |
-| 16 | `16_active_gef_reset_test.py` | Verify active GEF reset fidelity |
-| 17 | `17_cavity_bringup_graph.py` | Orchestrated bring-up graph for a new cavity mode |
-| 18 | `18_sideband_bringup_graph.py` | Orchestrated bring-up graph for the f0g1 sideband transition |
-| 19 | `19_sideband_retuning_graph.py` | Adaptive retuning graph for the sideband transition |
-| 20 | `20_cavity_retuning_graph.py` | Full cavity retuning orchestration graph |
+| 01 | `01_cavity_mode_spectroscopy.py` | Find the bare cavity resonance frequency via dispersive detection |
+| 02 | `02_displacement_calibration_vacuum.py` | Calibrate the displacement drive amplitude for the vacuum state |
+| 03 | `03_cavity_coherent_T1.py` | Measure T₁ of a coherent cavity state (Gumbel decay) |
+| 04 | `04_photon_number_resolved_spectroscopy.py` | Map χ per Fock level via photon-number-resolved qubit spectroscopy |
+| 05 | `05_displacement_calibration_pnrs.py` | Refine displacement calibration using photon-number-resolved spectroscopy |
+| 06 | `06_fNgN1_spectroscopy.py` | Spectroscopy of the |f,N⟩ ↔ |g,N+1⟩ sideband (f0g1, f1g2, …) |
+| 06b | `06b_fNgN1_time_rabi.py` | Time-domain Rabi on the |f,N⟩ ↔ |g,N+1⟩ sideband |
+| 06c | `06c_fNgN1_ramsey.py` | Ramsey experiment conditioned on cavity photon number |
+| 06d | `06d_fNgN1_ge_iq_blobs.py` | IQ blobs for GE discriminator conditioned on Fock state N |
+| 06e | `06e_fNgN1_qubit_ge_spectroscopy.py` | Qubit GE spectroscopy conditioned on cavity Fock state N |
+| 06f | `06f_fNgN1_ge_ramsey.py` | GE Ramsey conditioned on cavity Fock state N |
+| 06g | `06g_fNgN1_qubit_ef_spectroscopy.py` | Qubit EF spectroscopy conditioned on cavity Fock state N |
+| 06h | `06h_fNgN1_ef_ramsey.py` | EF Ramsey conditioned on cavity Fock state N |
+| 06i | `06i_fNgN1_resonator_spectroscopy.py` | Readout resonator spectroscopy conditioned on cavity Fock state N |
+| 06j | `06j_coherent_ge_iq_blobs.py` | IQ blobs for GE discriminator in presence of a coherent cavity state |
+| 07 | `07_cavity_coherent_T2.py` | Measure T₂ of a coherent cavity state (Ramsey-style) |
+| 08 | `08_parity_time_measurement.py` | Calibrate the parity-time t_parity for Wigner tomography |
+| 09 | `09_displacement_wigner_calibration.py` | Calibrate displacement using Wigner function extremum |
+| 10 | `10_cavity_fock1_T1.py` | Measure T₁ of the |1⟩ Fock state (prepared via sideband π) |
+| 11 | `11_cavity_fock1_T2.py` | Measure T₂ of the |1⟩ Fock state (Ramsey-style) |
+| 12 | `12_cavity_reset_test.py` | Verify cavity active reset fidelity |
+| 13 | `13_wigner_tomography_2d.py` | Full 2D Wigner function tomography with MLE reconstruction |
+| 14 | `14_qubit_gef_thresholds.py` | Calibrate GEF readout thresholds via LDA on IQ data |
+| 15 | `15_active_gef_reset_test.py` | Verify active GEF reset fidelity |
+| 16 | `16_cavity_bringup_graph.py` | Orchestrated bring-up graph for a new cavity mode |
+| 17 | `17_sideband_bringup_graph.py` | Orchestrated bring-up graph for the f0g1 sideband transition |
+| 18 | `18_sideband_retuning_graph.py` | Adaptive retuning graph for the sideband transition |
+| 19 | `19_cavity_retuning_graph.py` | Full cavity retuning orchestration graph |
+
+Note: the qubit-side dispersive shift nodes (`07a_dispersive_shift.py`, `07b_dispersive_shift_gef.py`) live in `1Q_calibrations/`, not here — they characterize the GE/GEF qubit transitions themselves rather than a specific cavity mode.
 
 ### Bring-up order
 
 For a fresh qubit-cavity system:
 
 ```
-02 → (07a, 07b) → 03 → 05 → 06 → 07 → 07b_time_rabi
+01 → (1Q: 07a, 07b) → 02 → 04 → 05 → 06 → 06b_time_rabi
      ↓
-   04, 08          ← coherence characterization
+   03, 07          ← coherence characterization
      ↓
-   09 → 10 → 14   ← Wigner tomography pipeline
+   08 → 09 → 13   ← Wigner tomography pipeline
      ↓
-   11, 12          ← Fock |1⟩ coherence
+   10, 11          ← Fock |1⟩ coherence
 ```
 
-Use graphs `17` (cavity bringup), `18` (sideband bringup), `19` (sideband retuning), and `20` (cavity retuning) to automate these sequences.
+Use graphs `16` (cavity bringup), `17` (sideband bringup), `18` (sideband retuning), and `19` (cavity retuning) to automate these sequences.
 
 ---
 
@@ -97,42 +97,42 @@ Each node delegates analysis, plotting, and parameter management to a correspond
 
 ## Example results
 
-### Cavity mode spectroscopy (node 02)
+### Cavity mode spectroscopy (node 01)
 Lorentzian fit to the cavity resonance. Drives the cavity while reading out the qubit via the dispersive interaction.
 
 <img src="../.img/cavity_mode_spectroscopy.png" width="700" alt="Cavity mode spectroscopy showing Lorentzian dip at cavity resonance">
 
-### Displacement calibration — vacuum state (node 03)
+### Displacement calibration — vacuum state (node 02)
 Sweeps the displacement amplitude and fits the photon-number distribution to calibrate |α|² vs. DAC amplitude.
 
 <img src="../.img/displacement_calibration_vacuum.png" width="700" alt="Displacement calibration in vacuum state">
 
-### Cavity coherent T₁ (node 04)
+### Cavity coherent T₁ (node 03)
 Gumbel-shaped decay of a coherent state, giving T₁ ≈ 6.3 ms and mean photon number |α₀|² ≈ 9.67.
 
 <img src="../.img/cavity_coherent_T1.png" width="700" alt="Cavity coherent T1 decay with Gumbel fit">
 
-### Sideband spectroscopy f0g1 (node 07)
+### Sideband spectroscopy f0g1 (node 06)
 Identifies the |f,0⟩ ↔ |g,1⟩ transition frequency used for Fock-state preparation and the sideband bringup.
 
 <img src="../.img/f0g1_spectroscopy.png" width="700" alt="Sideband f0g1 spectroscopy">
 
-### Sideband time-Rabi f0g1 (node 07b)
+### Sideband time-Rabi f0g1 (node 06b)
 Calibrates the π-pulse duration on the |f,0⟩ ↔ |g,1⟩ sideband to prepare the |1⟩ Fock state.
 
 <img src="../.img/f0g1_time_rabi.png" width="700" alt="Sideband f0g1 time Rabi oscillations">
 
-### Fock |1⟩ T₁ (node 11)
+### Fock |1⟩ T₁ (node 10)
 Exponential decay of the |1⟩ Fock state, giving T₁ ≈ 5.0 ms.
 
 <img src="../.img/cavity_fock1_T1.png" width="700" alt="Fock state |1> T1 decay">
 
-### Parity-time calibration (node 09)
+### Parity-time calibration (node 08)
 Calibrates χ_eff and t_parity from the qubit Ramsey frequency while the cavity holds a |1⟩ Fock state.
 
 <img src="../.img/parity_time_measurement.png" width="700" alt="Parity-time Ramsey showing oscillation at chi_eff with fit">
 
-### Wigner tomography 2D (node 14)
+### Wigner tomography 2D (node 13)
 Full 2D Wigner function reconstruction of a |1⟩ Fock state: measured raw W(α), reconstructed W(β) via MLE, photon-number distribution, and parity-corrected fidelity (F=93.86%, p₁₁=0.405, contrast pc=0.890).
 
 <img src="../.img/wigner_tomography.png" width="900" alt="2D Wigner tomography of Fock |1> state: raw, reconstructed, photon statistics, parity corrected F=93.86%">

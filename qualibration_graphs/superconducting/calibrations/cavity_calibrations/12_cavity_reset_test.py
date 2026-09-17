@@ -67,7 +67,7 @@ QuAM state update: on success, saves t95 [ns] to
 """
 
 node = QualibrationNode[Parameters, Quam](
-    name="13_cavity_reset_test",
+    name="12_cavity_reset_test",
     description=description,
     parameters=Parameters(),
 )
