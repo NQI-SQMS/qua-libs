@@ -73,7 +73,6 @@ Each node delegates analysis, plotting, and parameter management to a correspond
 | `cavity_fock1_T1/` | analysis, parameters, plotting | Exponential decay fit for Fock |1⟩ T₁ |
 | `cavity_fock1_T2/` | analysis, parameters, plotting | Exponential-cosine fit for Fock |1⟩ T₂ |
 | `cavity_reset_test/` | analysis, parameters, plotting | Reset fidelity metrics |
-| `cavity_rabi/` | analysis, parameters, plotting | Cavity Rabi oscillation fit |
 | `displacement_calibration_vacuum/` | analysis, parameters, plotting | Vacuum displacement amplitude calibration |
 | `displacement_calibration_pnrs/` | analysis, parameters, plotting | PNRS-based displacement refinement |
 | `displacement_wigner_calibration/` | analysis, parameters, plotting | Wigner-extremum displacement calibration |
