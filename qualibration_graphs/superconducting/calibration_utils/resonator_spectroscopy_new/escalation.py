@@ -1,7 +1,3 @@
-# Copyright 2026 Fermi Forward Discovery Group, LLC.
-# Authors: Leonardo Bove, Taeyoon Kim, Joey Yaker.
-# Licensed under the terms in ../../calibrations/cavity_calibrations/LICENSE (BSD-3-Clause-style, DOE/SQMS-funded work).
-
 """No-dip span-escalation planning for resonator spectroscopy bring-up.
 
 Pure functions (no hardware, no node state) so the retry logic is unit-testable

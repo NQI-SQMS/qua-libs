@@ -1,7 +1,3 @@
-# Copyright 2026 Fermi Forward Discovery Group, LLC.
-# Authors: Leonardo Bove, Taeyoon Kim, Joey Yaker.
-# Licensed under the terms in ../../calibrations/cavity_calibrations/LICENSE (BSD-3-Clause-style, DOE/SQMS-funded work).
-
 """Analysis utilities for qubit spectroscopy versus drive power calibration.
 
 Mirrors ``resonator_spectroscopy_vs_amplitude`` in structure, but for the QUBIT
