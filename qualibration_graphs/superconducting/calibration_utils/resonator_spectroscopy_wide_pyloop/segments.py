@@ -1,3 +1,7 @@
+# Copyright 2026 Fermi Forward Discovery Group, LLC.
+# Authors: Leonardo Bove, Taeyoon Kim, Joey Yaker.
+# Licensed under the terms in ../../calibrations/cavity_calibrations/LICENSE (BSD-3-Clause-style, DOE/SQMS-funded work).
+
 """Segment planner for wide-band resonator spectroscopy.
 
 Splits an absolute RF scan range [f_start_hz, f_stop_hz] into a list of

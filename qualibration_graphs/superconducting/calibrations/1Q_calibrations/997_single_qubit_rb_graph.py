@@ -1,3 +1,7 @@
+# Copyright 2026 Fermi Forward Discovery Group, LLC.
+# Authors: Leonardo Bove, Taeyoon Kim, Joey Yaker.
+# Licensed under the terms in ../cavity_calibrations/LICENSE (BSD-3-Clause-style, DOE/SQMS-funded work).
+
 """
 Single-qubit RB-with-retune graph (flux-tunable transmons) — a LIGHTER sibling of
 999_adaptive_graph.py.

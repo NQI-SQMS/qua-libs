@@ -1,3 +1,7 @@
+# Copyright 2026 Fermi Forward Discovery Group, LLC.
+# Authors: Leonardo Bove, Taeyoon Kim, Joey Yaker.
+# Licensed under the terms in ../../calibrations/cavity_calibrations/LICENSE (BSD-3-Clause-style, DOE/SQMS-funded work).
+
 # SPDX-License-Identifier: EUPL-1.2
 # Copyright (C) 2026 Q.M Technologies Ltd. / Soon Teh
 # Copyright (C) 2026 Q.M Technologies Ltd. / Hiroyuki Inoue

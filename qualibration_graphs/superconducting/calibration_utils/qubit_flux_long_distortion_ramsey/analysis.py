@@ -1,3 +1,7 @@
+# Copyright 2026 Fermi Forward Discovery Group, LLC.
+# Authors: Leonardo Bove, Taeyoon Kim, Joey Yaker.
+# Licensed under the terms in ../../calibrations/cavity_calibrations/LICENSE (BSD-3-Clause-style, DOE/SQMS-funded work).
+
 """Analysis utilities for Ramsey-based qubit flux long distortion characterization.
 
 Maps the measured Ramsey phase at each delay time to an effective qubit flux

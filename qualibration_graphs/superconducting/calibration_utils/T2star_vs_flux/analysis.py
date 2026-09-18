@@ -1,3 +1,7 @@
+# Copyright 2026 Fermi Forward Discovery Group, LLC.
+# Authors: Leonardo Bove, Taeyoon Kim, Joey Yaker.
+# Licensed under the terms in ../../calibrations/cavity_calibrations/LICENSE (BSD-3-Clause-style, DOE/SQMS-funded work).
+
 """Analysis for the T2*-versus-flux (Ramsey dephasing) node.
 
 A decaying-oscillation ``a*exp(-t*decay)*cos(2*pi*f*t + phi) + offset`` is fitted along
