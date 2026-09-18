@@ -1,7 +1,3 @@
-# Copyright 2026 Fermi Forward Discovery Group, LLC.
-# Authors: Leonardo Bove, Taeyoon Kim, Joey Yaker.
-# Licensed under the terms in ../../calibrations/cavity_calibrations/LICENSE (BSD-3-Clause-style, DOE/SQMS-funded work).
-
 """Shared quality grading for 1D optimize-by-argmax curves (GEF readout opt).
 
 Both GEF readout optimizers (frequency 30 / power 30a) pick the argmax of a

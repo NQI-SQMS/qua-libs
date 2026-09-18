@@ -1,7 +1,3 @@
-# Copyright 2026 Fermi Forward Discovery Group, LLC.
-# Authors: Leonardo Bove, Taeyoon Kim, Joey Yaker.
-# Licensed under the terms in ../../calibrations/cavity_calibrations/LICENSE (BSD-3-Clause-style, DOE/SQMS-funded work).
-
 """Offline g/e/f (or g/e) state discrimination from raw IQ + calibrated centers.
 
 Mirrors the real-time ``readout_state_gef`` macro but runs on the PC, so you can use a

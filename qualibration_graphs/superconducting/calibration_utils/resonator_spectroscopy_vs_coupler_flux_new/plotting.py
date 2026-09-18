@@ -1,7 +1,3 @@
-# Copyright 2026 Fermi Forward Discovery Group, LLC.
-# Authors: Leonardo Bove, Taeyoon Kim, Joey Yaker.
-# Licensed under the terms in ../../calibrations/cavity_calibrations/LICENSE (BSD-3-Clause-style, DOE/SQMS-funded work).
-
 """Plotting utilities for resonator spectroscopy versus coupler flux calibration (``_new``).
 
 Self-contained copy of ``resonator_spectroscopy_vs_flux/plotting.py``.  The grid
