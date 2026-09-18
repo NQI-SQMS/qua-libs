@@ -4,6 +4,8 @@ This folder contains calibration nodes for **SRF transmon-cavity systems** (e.g.
 
 The qubit-cavity system targeted by these nodes consists of a superconducting transmon qubit dispersively coupled to a high-Q storage cavity (SRF or 3D microwave). The dispersive interaction χ shifts the qubit frequency by χ per photon in the cavity, enabling photon-number-resolved readout and Fock-state control.
 
+**License:** this folder is entirely authored by Fermilab (Leonardo Bove, Taeyoon Kim, Joey Yaker) under DOE/SQMS contract 89243024CSC000002 — see [`LICENSE`](./LICENSE).
+
 ---
 
 ## Calibration node reference

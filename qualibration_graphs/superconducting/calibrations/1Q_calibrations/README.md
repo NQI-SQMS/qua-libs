@@ -10,6 +10,8 @@ This folder contains the standard single-qubit calibration library for supercond
 
 See [`cavity_calibrations/`](../cavity_calibrations/README.md) for the cavity-specific nodes.
 
+**License:** this folder mixes Quantum Machines' original nodes (see the repository root [`LICENSE`](../../../../LICENSE)) with later Fermilab additions. Files that NQI-SQMS added from scratch (not merely edited) carry a short header pointing to the Fermilab license text in [`cavity_calibrations/LICENSE`](../cavity_calibrations/LICENSE); QM-authored files are unmarked and remain under the root license.
+
 ---
 
 ## Nodes added by NQI-SQMS
