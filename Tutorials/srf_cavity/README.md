@@ -3,6 +3,8 @@
 Tutorials for bring-up and calibration of a fixed-frequency transmon coupled to
 SRF storage cavities (Alice and Bob) using QUA and the QUAM hardware abstraction layer.
 
+**License:** the notebooks, `srf_quam.py`, and this README are Fermilab-authored — see [`LICENSE`](./LICENSE). The nested `quam_config/` package (see below) originated as a Quantum Machines template and is not covered by that file, even though it has since been substantially rewritten.
+
 ---
 
 ## Contents
@@ -12,7 +14,7 @@ SRF storage cavities (Alice and Bob) using QUA and the QUAM hardware abstraction
 | `create_quam_state_opx1000.ipynb` | Create + populate a QUAM state for **OPX1000** (MW-FEM) |
 | `create_quam_state_opx_plus_octave.ipynb` | Create + populate a QUAM state for **OPX+ / Octave** |
 | `qubit_spectroscopy_standalone.ipynb` | Standalone qubit spectroscopy experiment using the QUAM interface |
-| `srf_qubit_calibration.ipynb` | Full calibration notebook (full Qualibrate node sequence) |
+| `srf_qubit_with_cavity_calibration.ipynb` | Full calibration notebook (full Qualibrate node sequence) |
 | `quam_config/` | Local QUAM class definition (copy of the project `quam_config`) |
 | `srf_quam.py` | Alternate standalone QUAM class definition |
 
