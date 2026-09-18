@@ -1,3 +1,7 @@
+# Copyright 2026 Fermi Forward Discovery Group, LLC.
+# Authors: Leonardo Bove, Taeyoon Kim, Joey Yaker.
+# Licensed under the terms in ../../calibrations/cavity_calibrations/LICENSE (BSD-3-Clause-style, DOE/SQMS-funded work).
+
 """Resolve the CZ avoided-crossing branch (|20> vs |02>) for a qubit pair.
 
 In BOTH branches the CONTROL qubit is the one flux-moved, so the amplitude

@@ -1,3 +1,7 @@
+# Copyright 2026 Fermi Forward Discovery Group, LLC.
+# Authors: Leonardo Bove, Taeyoon Kim, Joey Yaker.
+# Licensed under the terms in ../cavity_calibrations/LICENSE (BSD-3-Clause-style, DOE/SQMS-funded work).
+
 """Full-scale dBm adjustment for readout resonators and qubit x180/x90 pulses.
 
 A pure state-update node (no QUA program) that re-targets the OPX-output

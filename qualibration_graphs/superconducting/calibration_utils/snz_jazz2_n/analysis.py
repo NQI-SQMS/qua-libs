@@ -1,3 +1,7 @@
+# Copyright 2026 Fermi Forward Discovery Group, LLC.
+# Authors: Leonardo Bove, Taeyoon Kim, Joey Yaker.
+# Licensed under the terms in ../../calibrations/cavity_calibrations/LICENSE (BSD-3-Clause-style, DOE/SQMS-funded work).
+
 """Analysis module for the JAZZ2-N SNZ amplitude / t_phi_eff scan.
 
 The node measures P_|00> on a 3-D (amplitude_scale, t_phi_eff, N) volume

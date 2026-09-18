@@ -1,3 +1,7 @@
+# Copyright 2026 Fermi Forward Discovery Group, LLC.
+# Authors: Leonardo Bove, Taeyoon Kim, Joey Yaker.
+# Licensed under the terms in ../cavity_calibrations/LICENSE (BSD-3-Clause-style, DOE/SQMS-funded work).
+
 """Wide-band Resonator Spectroscopy — one job per LO segment, Python-loop scheme.
 
 Sweeps an absolute RF range [freq_start_ghz, freq_stop_ghz] by running one
