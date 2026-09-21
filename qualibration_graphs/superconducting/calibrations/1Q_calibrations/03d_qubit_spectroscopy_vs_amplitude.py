@@ -1,7 +1,3 @@
-# Copyright 2026 Fermi Forward Discovery Group, LLC.
-# Authors: Leonardo Bove, Taeyoon Kim, Joey Yaker.
-# Licensed under the terms in ../cavity_calibrations/LICENSE (BSD-3-Clause-style, DOE/SQMS-funded work).
-
 """Qubit spectroscopy versus drive power.
 
 Drive a saturation pulse across a detuning x drive-power sweep, fit the
