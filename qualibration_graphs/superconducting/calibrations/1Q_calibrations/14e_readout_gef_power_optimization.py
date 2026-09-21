@@ -9,7 +9,7 @@ from dataclasses import asdict
 import matplotlib.pyplot as plt
 import numpy as np
 import xarray as xr
-from calibration_utils.readout_gef_power_optimization import (
+from calibration_utils.readout_gef_power_optimization_sqms import (
     Parameters,
     process_raw_dataset,
     fit_raw_data,

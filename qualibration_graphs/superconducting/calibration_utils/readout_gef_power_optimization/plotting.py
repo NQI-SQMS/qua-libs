@@ -1,37 +1,40 @@
-# Copyright 2026 Fermi Forward Discovery Group, LLC.
-# Authors: Leonardo Bove, Taeyoon Kim, Joey Yaker.
-# Licensed under the terms in ../../calibrations/cavity_calibrations/LICENSE (BSD-3-Clause-style, DOE/SQMS-funded work).
+"""Plotting utilities for GEF readout power optimization."""
 
 from typing import List
 
 import xarray as xr
-from matplotlib.figure import Figure
-
+from matplotlib.axes import Axes
 from qualibration_libs.plotting import QubitGrid, grid_iter
+from quam_builder.architecture.superconducting.qubit import AnyTransmon
 
 
-def plot_distances_with_fit(ds: xr.Dataset, qubits: List, ds_fit: xr.Dataset) -> Figure:
-    """Plot GEF discrimination fidelity vs readout amplitude with the optimum marked."""
-    grid = QubitGrid(ds_fit, [q.grid_location for q in qubits])
+def plot_distances_with_fit(ds: xr.Dataset, qubits: List[AnyTransmon], fits: xr.Dataset):
+    """Plot minimum g/e/f centroid distance vs readout amplitude for each qubit."""
+    grid = QubitGrid(ds, [q.grid_location for q in qubits])
     for ax, qubit in grid_iter(grid):
-        q_name = qubit["qubit"]
-        fit_q = ds_fit.sel(qubit=q_name)
+        plot_individual_distance_with_fit(ax, ds, qubit, fits.sel(qubit=qubit["qubit"]))
 
-        amps = fit_q.amp_prefactor.values
-        ax.plot(amps, 100 * fit_q.fidelity_gef.values, color="C0", lw=2, label="GEF fidelity")
-
-        opt = float(fit_q.optimal_amp_factor.values)
-        opt_amp_mv = 1e3 * float(fit_q.optimal_amp.values)
-        opt_fid = 100 * float(fit_q.max_fidelity.values)
-        ax.axvline(opt, color="r", ls="--", lw=1.5,
-                   label=f"opt ×{opt:.2f} ({opt_amp_mv:.1f} mV, {opt_fid:.1f}%)")
-
-        ax.set_xlabel("Amplitude scale factor")
-        ax.set_ylabel("GEF fidelity [%]")
-        ax.set_title(q_name)
-        ax.legend(fontsize=7)
-
-    grid.fig.suptitle("GEF readout power optimisation — fidelity")
-    grid.fig.set_size_inches(10, 6)
+    grid.fig.suptitle("GEF readout power optimization (minimum centroid distance)")
+    grid.fig.set_size_inches(15, 9)
     grid.fig.tight_layout()
     return grid.fig
+
+
+def plot_individual_distance_with_fit(ax: Axes, ds: xr.Dataset, qubit: dict[str, str], fit: xr.Dataset = None):
+    """Plot per-qubit minimum centroid distance and mark the selected optimum."""
+    del ds
+    fit.Distance.plot(ax=ax, x="readout_amplitude", label="raw")
+    fit.Distance_smooth.plot(ax=ax, x="readout_amplitude", ls="--", lw=1.0, alpha=0.7, label="smoothed (3pt)")
+    ax.axvline(float(fit.optimal_amplitude), color="k", linestyle=":", lw=0.8, label="optimal")
+    ax.set_xlabel("Readout amplitude [V]")
+    ax.set_ylabel("Minimum centroid distance [V]")
+
+    base_amp = float((fit.readout_amplitude / fit.amp_prefactor).median())
+    secax = ax.secondary_xaxis("top", functions=(lambda a: a / base_amp, lambda p: p * base_amp))
+    secax.set_xlabel("Amplitude prefactor")
+
+    ax.legend(fontsize=8)
+    ax.set_title(
+        f"{qubit['qubit']}  (opt {float(fit.optimal_amplitude) * 1e3:.1f} mV, "
+        f"x{float(fit.optimal_amp_prefactor):.3f})"
+    )
