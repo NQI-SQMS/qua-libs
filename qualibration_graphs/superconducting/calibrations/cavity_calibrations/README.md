@@ -16,7 +16,6 @@ The qubit-cavity system targeted by these nodes consists of a superconducting tr
 | 02 | `02_displacement_calibration_vacuum.py` | Calibrate the displacement drive amplitude for the vacuum state |
 | 03 | `03_cavity_coherent_T1.py` | Measure T₁ of a coherent cavity state (Gumbel decay) |
 | 04 | `04_photon_number_resolved_spectroscopy.py` | Map χ per Fock level via photon-number-resolved qubit spectroscopy |
-| 05 | `05_displacement_calibration_pnrs.py` | Refine displacement calibration using photon-number-resolved spectroscopy |
 | 06 | `06_fNgN1_spectroscopy.py` | Spectroscopy of the |f,N⟩ ↔ |g,N+1⟩ sideband (f0g1, f1g2, …) |
 | 06b | `06b_fNgN1_time_rabi.py` | Time-domain Rabi on the |f,N⟩ ↔ |g,N+1⟩ sideband |
 | 06c | `06c_fNgN1_ramsey.py` | Ramsey experiment conditioned on cavity photon number |
@@ -29,7 +28,6 @@ The qubit-cavity system targeted by these nodes consists of a superconducting tr
 | 06j | `06j_coherent_ge_iq_blobs.py` | IQ blobs for GE discriminator in presence of a coherent cavity state |
 | 07 | `07_cavity_coherent_T2.py` | Measure T₂ of a coherent cavity state (Ramsey-style) |
 | 08 | `08_parity_time_measurement.py` | Calibrate the parity-time t_parity for Wigner tomography |
-| 09 | `09_displacement_wigner_calibration.py` | Calibrate displacement using Wigner function extremum |
 | 10 | `10_cavity_fock1_T1.py` | Measure T₁ of the |1⟩ Fock state (prepared via sideband π) |
 | 11 | `11_cavity_fock1_T2.py` | Measure T₂ of the |1⟩ Fock state (Ramsey-style) |
 | 12 | `12_cavity_reset_test.py` | Verify cavity active reset fidelity |
@@ -48,11 +46,11 @@ Note: the qubit-side dispersive shift nodes (`07a_dispersive_shift.py`, `07b_dis
 For a fresh qubit-cavity system:
 
 ```
-01 → (1Q: 07a, 07b) → 02 → 04 → 05 → 06 → 06b_time_rabi
+01 → (1Q: 07a, 07b) → 02 → 04 → 06 → 06b_time_rabi
      ↓
    03, 07          ← coherence characterization
      ↓
-   08 → 09 → 13   ← Wigner tomography pipeline
+   08 → 13        ← Wigner tomography pipeline
      ↓
    10, 11          ← Fock |1⟩ coherence
 ```
@@ -74,8 +72,6 @@ Each node delegates analysis, plotting, and parameter management to a correspond
 | `cavity_fock1_T2/` | analysis, parameters, plotting | Exponential-cosine fit for Fock |1⟩ T₂ |
 | `cavity_reset_test/` | analysis, parameters, plotting | Reset fidelity metrics |
 | `displacement_calibration_vacuum/` | analysis, parameters, plotting | Vacuum displacement amplitude calibration |
-| `displacement_calibration_pnrs/` | analysis, parameters, plotting | PNRS-based displacement refinement |
-| `displacement_wigner_calibration/` | analysis, parameters, plotting | Wigner-extremum displacement calibration |
 | `photon_number_resolved_spectroscopy/` | analysis, parameters, plotting | Per-Fock-level χ mapping |
 | `dispersive_shift/` | analysis, parameters, plotting | χ extraction from qubit spectroscopy |
 | `dispersive_shift_gef/` | analysis, parameters, plotting | χ extraction for GEF levels |

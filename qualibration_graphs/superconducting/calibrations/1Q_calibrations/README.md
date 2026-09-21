@@ -116,7 +116,7 @@ The following QM nodes were modified. Changes are grouped by theme.
 
 ### GEF readout improvements
 
-**Affected:** `14_gef_readout_frequency_optimization.py`, `15_iq_blobs_gef.py`.
+**Affected:** `15_iq_blobs_gef.py`.
 
 **What changed:** Added GEF classifier support (LDA-based 3-state discrimination) and fixed crash for missing GEF classifier fields. Added missing optimization axes (power, length, 2D freq-amp) as new nodes (14b–14d).
 
@@ -130,7 +130,7 @@ The following QM nodes were modified. Changes are grouped by theme.
 
 ### Additional modifications
 
-**Affected:** `06a_ramsey.py`, `06b_echo.py`, `09a_ramsey_vs_flux_calibration.py`, `10b_drag_calibration_180_minus_180.py`, `11a_single_qubit_randomized_benchmarking.py`, `11b_single_qubit_randomized_benchmarking_interleaved.py`, `12_Qubit_Spectroscopy_E_to_F.py`, `13_power_rabi_ef.py`, `16a_xyz_delay.py`, `16b_xy_coupler_z_delay.py`, `17_pi_vs_flux_long_distortions.py`, `18_cryoscope.py`, `19_zz_off_jazz.py`.
+**Affected:** `06a_ramsey.py`, `06b_echo.py`, `09a_ramsey_vs_flux_calibration.py`, `10b_drag_calibration_180_minus_180.py`, `11a_single_qubit_randomized_benchmarking.py`, `11b_single_qubit_randomized_benchmarking_interleaved.py`, `12_Qubit_Spectroscopy_E_to_F.py`, `13_power_rabi_ef.py`, `16a_xyz_delay.py`, `16b_xy_coupler_z_delay.py`, `19_zz_off_jazz.py`.
 
 **What changed:** Various bug fixes, parameter additions, analysis improvements, and hardware compatibility fixes across these nodes. See git diff vs. upstream/main for per-file details.
 
