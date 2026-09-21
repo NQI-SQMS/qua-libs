@@ -153,7 +153,7 @@ with QualibrationGraph.build(
         parameters=_SubgraphParameters(),
     ) as ef_x180_refinement:
 
-        ef_ramsey = library.nodes["06b_ramsey_ef"].copy(
+        ef_ramsey = library.nodes["06c_ramsey_ef"].copy(
             name="ef_ramsey",
             num_shots=200,
             min_wait_time_in_ns=16,

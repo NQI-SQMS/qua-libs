@@ -52,7 +52,7 @@ State update:
     - EF T2*: q.T2ramsey_ef
 """
 
-node = QualibrationNode[Parameters, Quam](name="06b_ramsey_ef", description=description, parameters=Parameters())
+node = QualibrationNode[Parameters, Quam](name="06c_ramsey_ef", description=description, parameters=Parameters())
 
 
 @node.run_action(skip_if=node.modes.external)

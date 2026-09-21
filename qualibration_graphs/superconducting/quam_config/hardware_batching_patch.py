@@ -13,7 +13,7 @@ sizes without being edited individually.
 
 Not every node has the same per-qubit resource cost, though: a node that does real-time frequency
 *and* real-time amplitude-scaled pulses on every multiplexed element (e.g.
-03c_qubit_spectroscopy_vs_power) is much more resource-hungry than one that just plays a static
+03d_qubit_spectroscopy_vs_power) is much more resource-hungry than one that just plays a static
 readout pulse, and can hit the ceiling at a lower qubit count. For those cases, wrap the
 `get_qubits(node)` / `get_qubit_pairs(node)` call in a specific node with the
 `max_simultaneous_multiplexed(n)` context manager below to temporarily tighten the cap just for
