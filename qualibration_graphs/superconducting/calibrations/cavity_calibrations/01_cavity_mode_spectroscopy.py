@@ -111,7 +111,7 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
 
         # I_base/Q_base: baseline sub-sequence (no qubit probe pulse), only
         # declared when subtract_baseline=True. Mirrors the dual-sequence
-        # pattern in 22_displacement_calibration_vacuum.py.
+        # pattern in 02_displacement_calibration_vacuum.py.
         if subtract_baseline:
             I_base = [declare(fixed) for _ in range(num_qubits)]
             Q_base = [declare(fixed) for _ in range(num_qubits)]

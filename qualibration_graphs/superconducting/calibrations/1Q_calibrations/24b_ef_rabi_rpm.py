@@ -61,7 +61,7 @@ State update:
 """
 
 node = QualibrationNode[Parameters, Quam](
-    name="20b_ef_rabi_rpm",
+    name="24b_ef_rabi_rpm",
     description=description,
     parameters=Parameters(),
 )

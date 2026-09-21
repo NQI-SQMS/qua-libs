@@ -8,13 +8,13 @@ Shared subgraph builders and condition functions for fixed-frequency transmon br
 Used by:
   - calibrations/1Q_calibrations/02f_resonator_bringup_graph.py
   - calibrations/1Q_calibrations/03d_qubit_bringup_graph.py
-  - calibrations/1Q_calibrations/91_ge_readout_optimization_graph.py
-  - calibrations/1Q_calibrations/91b_gef_readout_optimization_graph.py
+  - calibrations/1Q_calibrations/94_ge_readout_optimization_graph.py
+  - calibrations/1Q_calibrations/94b_gef_readout_optimization_graph.py
   - calibrations/1Q_calibrations/92_ge_bringup_graph.py
   - calibrations/1Q_calibrations/93_ef_bringup_graph.py
   - calibrations/1Q_calibrations/94_cavity_bringup_graph.py
   - calibrations/1Q_calibrations/95_sideband_bringup_graph.py
-  - calibrations/1Q_calibrations/05_x180_fine_calibration_graph.py  (helpers only)
+  - calibrations/1Q_calibrations/05c_x180_fine_calibration_graph.py  (helpers only)
 """
 
 import logging
@@ -226,7 +226,7 @@ def build_resonator_bringup(
             parameters=_ResonatorDiscoverySubgraphParameters(),
         ) as resonator_discovery:
 
-            broad_res_spec = library.nodes["02d_broad_resonator_spectroscopy"].copy(
+            broad_res_spec = library.nodes["02g_broad_resonator_spectroscopy"].copy(
                 name="broad_resonator_spectroscopy",
                 multiplexed=p.multiplexed,
                 frequency_span_in_mhz=100.0,
@@ -321,7 +321,7 @@ def build_qubit_calibration(
     ) as qubit_calibration:
 
         # 1. Spec vs power: find qubit frequency, fit broadening, set saturation/x180 amplitude
-        spec_vs_power = library.nodes["03c_qubit_spectroscopy_vs_power"].copy(
+        spec_vs_power = library.nodes["03d_qubit_spectroscopy_vs_power"].copy(
             name="qubit_spectroscopy_vs_power",
             use_adaptive_span=p.spec_vs_power_use_adaptive_span,
             multiplexed=p.multiplexed,
@@ -372,7 +372,7 @@ def build_qubit_calibration(
 
 
 # ── X180 fine-calibration helpers ─────────────────────────────────────────────
-# These are also used directly by 05_x180_fine_calibration_graph.py.
+# These are also used directly by 05c_x180_fine_calibration_graph.py.
 
 def _get_machine(node):
     """Return the machine from a node or subgraph.
@@ -829,7 +829,7 @@ def build_ef_bringup(
             # Ramsey runs first, refining the EF frequency using the amplitude
             # already set by ef_tentative_rabi, before the power Rabi
             # amplitude-only convergence inner loop (no Octave gain changes).
-            ef_ramsey = library.nodes["06b_ramsey_ef"].copy(
+            ef_ramsey = library.nodes["06c_ramsey_ef"].copy(
                 name="ef_ramsey",
                 num_shots=p.ef_ramsey_num_shots,
                 frequency_detuning_in_mhz=p.ef_ramsey_frequency_detuning_in_mhz,
@@ -874,7 +874,7 @@ def build_ef_bringup(
         ef_bringup.add_node(ef_t1)
 
         # ── GEF readout frequency optimization ────────────────────────────────
-        gef_freq_opt = library.nodes["14_gef_frequency_optimization"].copy(
+        gef_freq_opt = library.nodes["14a_gef_readout_frequency_optimization"].copy(
             name="gef_readout_frequency_optimization",
             num_shots=p.gef_freq_opt_num_shots,
             frequency_span_in_mhz=p.gef_freq_opt_frequency_span_mhz,
@@ -933,7 +933,7 @@ def build_cavity_bringup(
         parameters=_CavityCalibrationSubgraphParameters(),
     ) as cavity_bringup:
 
-        cav_spec = library.nodes["21_cavity_mode_spectroscopy"].copy(
+        cav_spec = library.nodes["01_cavity_mode_spectroscopy"].copy(
             name="cavity_mode_spectroscopy",
             mode_name=mode,
             frequency_span_in_mhz=25.0,
@@ -949,7 +949,7 @@ def build_cavity_bringup(
         )
         cavity_bringup.add_node(cav_spec)
 
-        displ = library.nodes["22_displacement_calibration_vacuum"].copy(
+        displ = library.nodes["02_displacement_calibration_vacuum"].copy(
             name="displacement_calibration",
             mode_name=mode,
             amp_min=-4.0,
@@ -970,7 +970,7 @@ def build_cavity_bringup(
             max_iterations=p.max_displacement_vacuum_iterations,
         )
 
-        cav_t1 = library.nodes["23_cavity_coherent_T1"].copy(
+        cav_t1 = library.nodes["03_cavity_coherent_T1"].copy(
             name="cavity_T1",
             mode_name=mode,
             min_wait_time_in_ns=40,
@@ -984,7 +984,7 @@ def build_cavity_bringup(
         )
         cavity_bringup.add_node(cav_t1)
 
-        cav_t2 = library.nodes["27_cavity_coherent_T2"].copy(
+        cav_t2 = library.nodes["07_cavity_coherent_T2"].copy(
             name="cavity_T2",
             mode_name=mode,
             min_wait_time_in_ns=40,
@@ -998,7 +998,7 @@ def build_cavity_bringup(
         )
         cavity_bringup.add_node(cav_t2)
 
-        parity = library.nodes["28_parity_time_measurement"].copy(
+        parity = library.nodes["08_parity_time_measurement"].copy(
             name="parity_time_measurement",
             mode_name=mode,
             min_delay_ns=16,
@@ -1011,7 +1011,7 @@ def build_cavity_bringup(
         )
         cavity_bringup.add_node(parity)
 
-        fock1_t1 = library.nodes["33_cavity_fock1_T1"].copy(
+        fock1_t1 = library.nodes["10_cavity_fock1_T1"].copy(
             name="fock1_T1",
             mode_name=mode,
             min_wait_time_in_ns=40,
@@ -1026,7 +1026,7 @@ def build_cavity_bringup(
         )
         cavity_bringup.add_node(fock1_t1)
 
-        fock1_t2 = library.nodes["34_cavity_fock1_T2"].copy(
+        fock1_t2 = library.nodes["11_cavity_fock1_T2"].copy(
             name="fock1_T2",
             mode_name=mode,
             min_wait_time_in_ns=40,
@@ -1105,7 +1105,7 @@ def build_sideband_bringup(
         lbl_ef_spec   = f"f{k}g{kp1}_ef_spectroscopy"
         lbl_ef_ramsey = f"f{k}g{kp1}_ef_ramsey"
 
-        n_spec = library.nodes["26_fNgN1_spectroscopy"].copy(
+        n_spec = library.nodes["06_fNgN1_spectroscopy"].copy(
             name=lbl_spec,
             qubits=qubits,
             mode_name=mode,
@@ -1116,7 +1116,7 @@ def build_sideband_bringup(
             operation_len_in_ns=20_000,
             num_shots=500,
         )
-        n_rabi = library.nodes["26b_fNgN1_time_rabi"].copy(
+        n_rabi = library.nodes["06b_fNgN1_time_rabi"].copy(
             name=lbl_rabi,
             qubits=qubits,
             mode_name=mode,
@@ -1127,7 +1127,7 @@ def build_sideband_bringup(
             num_shots=100,
             cavity_thermalization_time_ns=therm,
         )
-        n_ramsey = library.nodes["26c_fNgN1_ramsey"].copy(
+        n_ramsey = library.nodes["06c_fNgN1_ramsey"].copy(
             name=lbl_ramsey,
             qubits=qubits,
             mode_name=mode,
@@ -1138,7 +1138,7 @@ def build_sideband_bringup(
             artificial_detuning_hz=1e6,
             num_shots=200,
         )
-        n_ge_spec = library.nodes["26e_fNgN1_qubit_ge_spectroscopy"].copy(
+        n_ge_spec = library.nodes["06e_fNgN1_qubit_ge_spectroscopy"].copy(
             name=lbl_ge_spec,
             qubits=qubits,
             mode_name=mode,
@@ -1149,7 +1149,7 @@ def build_sideband_bringup(
             num_shots=300,
             cavity_reset_type=fock_reset,
         )
-        n_ge_ramsey = library.nodes["26f_fNgN1_ge_ramsey"].copy(
+        n_ge_ramsey = library.nodes["06f_fNgN1_ge_ramsey"].copy(
             name=lbl_ge_ramsey,
             qubits=qubits,
             mode_name=mode,
@@ -1161,7 +1161,7 @@ def build_sideband_bringup(
             num_shots=300,
             cavity_reset_type=fock_reset,
         )
-        n_ef_spec = library.nodes["26g_fNgN1_qubit_ef_spectroscopy"].copy(
+        n_ef_spec = library.nodes["06g_fNgN1_qubit_ef_spectroscopy"].copy(
             name=lbl_ef_spec,
             qubits=qubits,
             mode_name=mode,
@@ -1172,7 +1172,7 @@ def build_sideband_bringup(
             num_shots=300,
             cavity_reset_type=fock_reset,
         )
-        n_ef_ramsey = library.nodes["26h_fNgN1_ef_ramsey"].copy(
+        n_ef_ramsey = library.nodes["06h_fNgN1_ef_ramsey"].copy(
             name=lbl_ef_ramsey,
             qubits=qubits,
             mode_name=mode,
@@ -1381,7 +1381,7 @@ def build_gef_readout_optimization(
         parameters=_GEFReadoutOptSubgraphParameters(),
     ) as gef_readout_opt:
 
-        gef_dispersive_shift = library.nodes["20b_dispersive_shift_gef"].copy(
+        gef_dispersive_shift = library.nodes["07b_dispersive_shift_gef"].copy(
             name="gef_dispersive_shift",
             num_shots=200,
             frequency_span_in_mhz=5.0,
@@ -1401,7 +1401,7 @@ def build_gef_readout_optimization(
         )
         gef_readout_opt.add_node(gef_length_opt)
 
-        gef_freq_opt = library.nodes["14_gef_frequency_optimization"].copy(
+        gef_freq_opt = library.nodes["14a_gef_readout_frequency_optimization"].copy(
             name="gef_readout_frequency_optimization",
             num_shots=100,
             frequency_span_in_mhz=2.0,
@@ -1409,7 +1409,7 @@ def build_gef_readout_optimization(
         )
         gef_readout_opt.add_node(gef_freq_opt)
 
-        gef_power_opt = library.nodes["14b_readout_gef_power_optimization"].copy(
+        gef_power_opt = library.nodes["14e_readout_gef_power_optimization"].copy(
             name="gef_readout_power_optimization",
             num_shots=200,
             min_amp_factor=0.1,

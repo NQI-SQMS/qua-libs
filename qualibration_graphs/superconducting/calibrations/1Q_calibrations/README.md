@@ -21,32 +21,32 @@ A batch of CZ-calibration-focused nodes and helper `calibration_utils/` folders 
 ### Resonator characterization
 | Node | File | Purpose |
 |------|------|---------|
-| 02d | `02d_broad_resonator_spectroscopy.py` | Wide-span sweep to locate a resonator from scratch; used in adaptive discovery |
+| 02g | `02g_broad_resonator_spectroscopy.py` | Wide-span sweep to locate a resonator from scratch; used in adaptive discovery |
 | 02e | `02e_resonator_punch_out.py` | Power-dependent punch-out to identify qubit hybridization |
 | 02f | `02f_resonator_bringup_graph.py` | Orchestrated graph: spectroscopy → punch-out → frequency optimization |
 
 ### Qubit spectroscopy
 | Node | File | Purpose |
 |------|------|---------|
-| 03c | `03c_qubit_spectroscopy_vs_power.py` | Adaptive power sweep; feeds error codes to the adaptive calibration flow |
+| 03d | `03d_qubit_spectroscopy_vs_power.py` | Adaptive power sweep; feeds error codes to the adaptive calibration flow |
 
 ### Pulse calibration & EF
 | Node | File | Purpose |
 |------|------|---------|
 | 04d | `04d_time_rabi_ef.py` | Time-domain Rabi for EF gate duration calibration |
-| 05 | `05_x180_fine_calibration_graph.py` | Fine x180 calibration graph (power Rabi error amplification) |
+| 05c | `05c_x180_fine_calibration_graph.py` | Fine x180 calibration graph (power Rabi error amplification) |
 | 05b | `05b_T1_ef.py` | T₁ of the \|f⟩ state |
-| 06b | `06b_ramsey_ef.py` | Ramsey for \|f⟩ state frequency and T₂\* |
+| 06c | `06c_ramsey_ef.py` | Ramsey for \|f⟩ state frequency and T₂\* |
 
 ### Readout optimization
 | Node | File | Purpose |
 |------|------|---------|
 | 07a | `07a_dispersive_shift.py` | Measure dispersive shift χ (qubit GE transition) |
 | 07b | `07b_dispersive_shift_gef.py` | Measure χ for GEF levels |
-| 08c | `08c_readout_depletion.py` | Optimize resonator depletion time |
+| 08f | `08f_readout_depletion.py` | Optimize resonator depletion time |
 | 08d | `08d_readout_length_optimization.py` | Optimize readout pulse length for SNR |
 | 08e | `08e_readout_frequency_amplitude_optimization.py` | 2D frequency × amplitude readout optimization |
-| 14b | `14b_readout_gef_power_optimization.py` | GEF readout power optimization |
+| 14e | `14e_readout_gef_power_optimization.py` | GEF readout power optimization |
 | 14c | `14c_readout_gef_length_optimization.py` | GEF readout length optimization |
 | 14d | `14d_readout_gef_freq_amp_optimization.py` | GEF 2D frequency × amplitude optimization |
 
@@ -59,8 +59,8 @@ A batch of CZ-calibration-focused nodes and helper `calibration_utils/` folders 
 ### Calibration graphs (orchestration)
 | Node | File | Purpose |
 |------|------|---------|
-| 91 | `91_ge_readout_optimization_graph.py` | Readout optimization chain (GE) |
-| 91b | `91b_gef_readout_optimization_graph.py` | Readout optimization chain (GEF) |
+| 94 | `94_ge_readout_optimization_graph.py` | Readout optimization chain (GE) |
+| 94b | `94b_gef_readout_optimization_graph.py` | Readout optimization chain (GEF) |
 | 92 | `92_ge_bringup_graph.py` | GE bring-up from scratch |
 | 92a | `92a_ge_discovery_graph.py` | Adaptive GE discovery (spectroscopy + power sweep + Rabi loop) |
 | 93 | `93_ef_bringup_graph.py` | EF bring-up from a calibrated GE state |
@@ -118,7 +118,7 @@ The following QM nodes were modified. Changes are grouped by theme.
 
 **Affected:** `15_iq_blobs_gef.py`.
 
-**What changed:** Added GEF classifier support (LDA-based 3-state discrimination) and fixed crash for missing GEF classifier fields. Added missing optimization axes (power, length, 2D freq-amp) as new nodes (14b–14d).
+**What changed:** Added GEF classifier support (LDA-based 3-state discrimination) and fixed crash for missing GEF classifier fields. Added missing optimization axes (power, length, 2D freq-amp) as new nodes (14c–14e).
 
 **Why:** GEF readout is essential for EF-gate calibration and parity measurement in cavity QED systems.
 
@@ -126,7 +126,7 @@ The following QM nodes were modified. Changes are grouped by theme.
 
 **Affected:** `80_calibration_graph_bringup_flux_tunable_transmon.py`, `81_calibration_graph_retuning_flux_tunable_transmon.py`, `90_calibration_graph_bringup_fixed_frequency_transmon.py`, `91_calibration_graph_retuning_fixed_frequency_transmon.py`.
 
-**What changed:** Updated to reference new readout optimization nodes (08c, 08d, 08e) and extended with EF calibration steps.
+**What changed:** Updated to reference new readout optimization nodes (08d, 08e, 08f) and extended with EF calibration steps.
 
 ### Additional modifications
 

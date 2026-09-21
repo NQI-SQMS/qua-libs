@@ -63,7 +63,7 @@ State update: none (monitoring only).
 """
 
 node = QualibrationNode[Parameters, Quam](
-    name="32_qubit_coherence_monitor",
+    name="32_T1_thermal_monitor",
     description=description,
     parameters=Parameters(),
 )

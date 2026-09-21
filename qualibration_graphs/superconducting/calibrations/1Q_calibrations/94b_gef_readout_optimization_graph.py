@@ -47,7 +47,7 @@ with QualibrationGraph.build(
 ) as graph:
 
     # ── 0. GEF dispersive shift ───────────────────────────────────────────────
-    gef_dispersive_shift = library.nodes["20b_dispersive_shift_gef"].copy(
+    gef_dispersive_shift = library.nodes["07b_dispersive_shift_gef"].copy(
         name="gef_dispersive_shift",
         num_shots=200,
         frequency_span_in_mhz=5.0,
@@ -69,7 +69,7 @@ with QualibrationGraph.build(
     graph.add_node(gef_length_opt)
 
     # ── 2. GEF readout frequency optimization ─────────────────────────────────
-    gef_freq_opt = library.nodes["14_gef_frequency_optimization"].copy(
+    gef_freq_opt = library.nodes["14a_gef_readout_frequency_optimization"].copy(
         name="gef_readout_frequency_optimization",
         num_shots=100,
         frequency_span_in_mhz=2.0,
@@ -78,7 +78,7 @@ with QualibrationGraph.build(
     graph.add_node(gef_freq_opt)
 
     # ── 3. GEF readout power optimization ─────────────────────────────────────
-    gef_power_opt = library.nodes["14b_readout_gef_power_optimization"].copy(
+    gef_power_opt = library.nodes["14e_readout_gef_power_optimization"].copy(
         name="gef_readout_power_optimization",
         num_shots=200,
         min_amp_factor=0.1,

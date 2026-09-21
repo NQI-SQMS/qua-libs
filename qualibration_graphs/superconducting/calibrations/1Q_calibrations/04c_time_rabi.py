@@ -39,7 +39,7 @@ which the π-pulse duration is extracted.
 Prerequisites:
     - Having calibrated the IQ mixer/Octave connected to the qubit drive (node 01a).
     - Having calibrated the readout (time of flight, offsets, gains).
-    - Having found the qubit frequency (node 03a_qubit_spectroscopy or 03c_qubit_spectroscopy_vs_power).
+    - Having found the qubit frequency (node 03a_qubit_spectroscopy or 03d_qubit_spectroscopy_vs_power).
 
 State update:
     - The qubit pulse duration for the selected operation:

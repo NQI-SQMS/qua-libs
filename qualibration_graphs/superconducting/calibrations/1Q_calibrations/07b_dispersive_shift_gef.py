@@ -57,7 +57,7 @@ State updates:
 """
 
 node = QualibrationNode[Parameters, Quam](
-    name="01b_dispersive_shift_gef",
+    name="07b_dispersive_shift_gef",
     description=description,
     parameters=Parameters(),
 )

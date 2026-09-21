@@ -114,7 +114,7 @@ State update:
 
 
 node = QualibrationNode[Parameters, Quam](
-    name="03c_qubit_spectroscopy_vs_power",
+    name="03d_qubit_spectroscopy_vs_power",
     description=description,
     parameters=Parameters(),
 )

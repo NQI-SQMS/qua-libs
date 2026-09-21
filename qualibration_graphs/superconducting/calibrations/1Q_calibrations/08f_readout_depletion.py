@@ -53,7 +53,7 @@ State update:
 """
 
 node = QualibrationNode[Parameters, Quam](
-    name="08c_readout_depletion",
+    name="08f_readout_depletion",
     description=description,
     parameters=Parameters(),
 )

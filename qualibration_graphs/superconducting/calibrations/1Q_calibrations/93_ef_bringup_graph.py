@@ -187,7 +187,7 @@ with QualibrationGraph.build(
         parameters=_EFRabiRamseySubgraphParameters(),
     ) as ef_rabi_ramsey:
 
-        ef_ramsey = library.nodes["06b_ramsey_ef"].copy(
+        ef_ramsey = library.nodes["06c_ramsey_ef"].copy(
             name="ef_ramsey",
             num_shots=200,
             frequency_detuning_in_mhz=0.1,

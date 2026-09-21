@@ -55,7 +55,7 @@ State update:
 """
 
 node = QualibrationNode[Parameters, Quam](
-    name="14b_readout_gef_power_optimization",
+    name="14e_readout_gef_power_optimization",
     description=description,
     parameters=Parameters(),
 )

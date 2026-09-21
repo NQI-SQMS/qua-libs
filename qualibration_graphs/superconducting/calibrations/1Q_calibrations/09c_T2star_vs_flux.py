@@ -61,7 +61,7 @@ State update:
 
 
 node = QualibrationNode[Parameters, Quam](
-    name="26c_T2star_vs_flux",
+    name="09c_T2star_vs_flux",
     description=description,
     parameters=Parameters(),
     machine = Quam.load()
