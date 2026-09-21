@@ -1,58 +1,74 @@
-from typing import List, Optional
+"""Plotting utilities for GEF readout frequency optimization visualizations."""
 
-import matplotlib.pyplot as plt
+from typing import List
+
+import numpy as np
 import xarray as xr
 from matplotlib.axes import Axes
-from matplotlib.figure import Figure
 from qualibration_libs.plotting import QubitGrid, grid_iter
 from quam_builder.architecture.superconducting.qubit import AnyTransmon
 
 
-def plot_distances_with_fit(ds: xr.Dataset, qubits: List[AnyTransmon], fits: xr.Dataset) -> Figure:
-    """Plot GEF discrimination fidelity vs readout frequency with the optimum marked."""
-    qubit_map = {q.name: q for q in qubits}
+def _with_iq_abs(ds: xr.Dataset) -> xr.Dataset:
+    """Add |IQ| for g, e, and f branches when not already present."""
+    if "IQ_abs_g" in ds.data_vars:
+        return ds
+    return ds.assign(
+        IQ_abs_g=np.sqrt(ds.Ig**2 + ds.Qg**2),
+        IQ_abs_e=np.sqrt(ds.Ie**2 + ds.Qe**2),
+        IQ_abs_f=np.sqrt(ds.If**2 + ds.Qf**2),
+    )
+
+
+def plot_distances_with_fit(ds: xr.Dataset, qubits: List[AnyTransmon], fits: xr.Dataset):
+    """Plot pairwise g/e/f IQ centroid distances and their minimum vs readout detuning."""
     grid = QubitGrid(ds, [q.grid_location for q in qubits])
     for ax, qubit in grid_iter(grid):
-        plot_individual_distance_with_fit(
-            ax, ds, qubit, fits.sel(qubit=qubit["qubit"]), qubit_map.get(qubit["qubit"])
-        )
-    grid.fig.suptitle("GEF readout frequency optimisation — fidelity")
+        plot_individual_distance_with_fit(ax, ds, qubit, fits.sel(qubit=qubit["qubit"]))
+
+    grid.fig.suptitle("GEF readout frequency optimization (distance)")
     grid.fig.set_size_inches(15, 9)
     grid.fig.tight_layout()
     return grid.fig
 
 
-def plot_individual_distance_with_fit(
-    ax: Axes,
-    ds: xr.Dataset,
-    qubit: dict[str, str],
-    fit: xr.Dataset = None,
-    qubit_obj: Optional[AnyTransmon] = None,
-):
-    q_name = qubit["qubit"]
-    ds_q = ds.sel(qubit=q_name)
-    freqs_mhz = ds_q.coords["frequency"].values / 1e6
+def plot_IQ_abs_with_fit(ds: xr.Dataset, qubits: List[AnyTransmon], fits: xr.Dataset):
+    """Plot averaged |IQ| for |g>, |e>, and |f> vs readout detuning for each qubit."""
+    grid = QubitGrid(ds, [q.grid_location for q in qubits])
+    ds = _with_iq_abs(ds)
+    for ax, qubit in grid_iter(grid):
+        plot_individual_IQ_abs_with_fit(ax, ds, qubit, fits.sel(qubit=qubit["qubit"]))
 
-    ax.plot(freqs_mhz, 100 * ds_q.fidelity_gef.values, color="C0", lw=2, label="GEF fidelity")
-    if fit is not None and "optimal_detuning" in fit.coords:
-        opt = float(fit.coords["optimal_detuning"])
-        opt_fid = float(ds_q.fidelity_gef.sel(frequency=opt, method="nearest").values)
-        ax.axvline(opt / 1e6, color="r", ls="--", lw=1.5,
-                   label=f"opt {opt/1e6:.3f} MHz ({opt_fid*100:.1f}%)")
-    ax.set_xlabel("Detuning from current GEF frequency [MHz]")
-    ax.set_ylabel("GEF fidelity [%]")
-    ax.set_title(q_name)
-    ax.legend(fontsize=8)
+    grid.fig.suptitle("GEF readout frequency optimization (IQ amplitude)")
+    grid.fig.set_size_inches(15, 9)
+    grid.fig.tight_layout()
+    return grid.fig
 
-    if qubit_obj is not None:
-        gef_shift = qubit_obj.resonator.GEF_frequency_shift or 0
-        center_ghz = (qubit_obj.resonator.RF_frequency + gef_shift) / 1e9
-        ax2 = ax.secondary_xaxis(
-            "top",
-            functions=(
-                lambda x, c=center_ghz: x / 1e3 + c,
-                lambda x, c=center_ghz: (x - c) * 1e3,
-            ),
-        )
-        ax2.set_xlabel("RF frequency [GHz]")
-        ax2.xaxis.set_major_formatter(plt.FormatStrFormatter("%.4f"))
+
+def plot_individual_distance_with_fit(ax: Axes, ds: xr.Dataset, qubit: dict[str, str], fit: xr.Dataset = None):
+    """Plot Dge, Def, Dgf, and min distance vs detuning with the fitted optimum."""
+    fit_q = fit.assign_coords(freq_MHz=fit.frequency / 1e6)
+    (1e3 * fit_q.Dge).plot(ax=ax, x="freq_MHz", label="GE")
+    (1e3 * fit_q.Def).plot(ax=ax, x="freq_MHz", label="EF")
+    (1e3 * fit_q.Dgf).plot(ax=ax, x="freq_MHz", label="GF")
+    (1e3 * fit_q.Distance).plot(ax=ax, x="freq_MHz")
+    if fit is not None and "optimal_detuning" in fit:
+        ax.axvline(float(fit.optimal_detuning) / 1e6, color="red", linestyle="--")
+    ax.set_title(str(qubit["qubit"]))
+    ax.set_xlabel("Frequency detuning [MHz]")
+    ax.set_ylabel("Distance between IQ blobs [mV]")
+    ax.legend(loc="best")
+
+
+def plot_individual_IQ_abs_with_fit(ax: Axes, ds: xr.Dataset, qubit: dict[str, str], fit: xr.Dataset = None):
+    """Plot averaged |IQ| for g, e, and f states vs readout detuning."""
+    ds_q = _with_iq_abs(ds).assign_coords(freq_MHz=ds.frequency / 1e6).loc[qubit]
+    (1e3 * ds_q.IQ_abs_g).plot(ax=ax, x="freq_MHz", label="g.s.")
+    (1e3 * ds_q.IQ_abs_e).plot(ax=ax, x="freq_MHz", label="e.s.")
+    (1e3 * ds_q.IQ_abs_f).plot(ax=ax, x="freq_MHz", label="f.s.")
+    if fit is not None and "optimal_detuning" in fit:
+        ax.axvline(float(fit.optimal_detuning) / 1e6, color="red", linestyle="--")
+    ax.set_title(str(qubit["qubit"]))
+    ax.set_xlabel("Frequency detuning [MHz]")
+    ax.set_ylabel("Resonator response [mV]")
+    ax.legend(loc="best")

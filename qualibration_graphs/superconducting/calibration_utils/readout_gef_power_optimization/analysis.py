@@ -1,6 +1,4 @@
-# Copyright 2026 Fermi Forward Discovery Group, LLC.
-# Authors: Leonardo Bove, Taeyoon Kim, Joey Yaker.
-# Licensed under the terms in ../../calibrations/cavity_calibrations/LICENSE (BSD-3-Clause-style, DOE/SQMS-funded work).
+"""Analysis utilities for GEF readout power optimization."""
 
 import logging
 from dataclasses import dataclass
@@ -8,148 +6,108 @@ from typing import Dict, Tuple
 
 import numpy as np
 import xarray as xr
-from scipy.optimize import minimize_scalar
 
+from calibration_utils.common_utils.curve_quality import argmax_with_quality
 from qualibrate import QualibrationNode
 from qualibration_libs.data import convert_IQ_to_V
 
 
 @dataclass
 class FitParameters:
-    """Fit results for a single qubit's GEF readout power optimisation."""
+    """Fitted GEF readout power optimization parameters for a single qubit."""
 
-    optimal_amp_factor: float
-    optimal_amp: float
-    max_fidelity: float
+    optimal_amp_prefactor: float
+    optimal_amplitude: float
     success: bool
+    prominence_snr: float = float("nan")
+    note: str = ""
 
 
 def log_fitted_results(fit_results: Dict, log_callable=None):
+    """Log fitted readout power results for all qubits."""
     if log_callable is None:
         log_callable = logging.getLogger(__name__).info
-    for q, res in fit_results.items():
-        status = "SUCCESS" if res["success"] else "FAIL"
-        log_callable(
-            f"GEF readout power optimisation for qubit {q}: {status}\n"
-            f"\tOptimal amp factor = {res['optimal_amp_factor']:.3f}  "
-            f"(amplitude = {1e3 * res['optimal_amp']:.2f} mV)\n"
-            f"\tMax GEF fidelity = {res['max_fidelity'] * 100:.2f} %"
+    for q in fit_results.keys():
+        s_qubit = f"Results for qubit {q}: "
+        s_amp = (
+            f"\tOptimal readout amplitude prefactor: {fit_results[q]['optimal_amp_prefactor']:.4f} | "
+            f"absolute amplitude: {1e3 * fit_results[q]['optimal_amplitude']:.3f} mV"
         )
+        if fit_results[q]["success"]:
+            s_qubit += " SUCCESS!\n"
+        else:
+            s_qubit += " FAIL!\n"
+        note = fit_results[q].get("note") or ""
+        log_callable(s_qubit + s_amp + (f"\n\t{note}" if note else ""))
 
 
-def process_raw_dataset(ds: xr.Dataset, node: QualibrationNode) -> xr.Dataset:
+def process_raw_dataset(ds: xr.Dataset, node: QualibrationNode):
+    """Convert raw IQ data to volts and add absolute readout amplitude."""
     ds = convert_IQ_to_V(ds, node.namespace["qubits"], IQ_list=["Ig", "Qg", "Ie", "Qe", "If", "Qf"])
+    readout_amplitudes = np.array(
+        [
+            ds.amp_prefactor * q.resonator.operations[node.parameters.operation].amplitude
+            for q in node.namespace["qubits"]
+        ]
+    )
+    ds = ds.assign_coords(readout_amplitude=(["qubit", "amp_prefactor"], readout_amplitudes))
+    ds.readout_amplitude.attrs = {"long_name": "readout amplitude", "units": "V"}
     return ds
 
 
-def fit_raw_data(
-    ds: xr.Dataset,
-    node: QualibrationNode,
-) -> Tuple[xr.Dataset, Dict[str, FitParameters]]:
-    """Find the amplitude that maximises the true 3-state GEF discrimination fidelity."""
-    qubits = node.namespace["qubits"]
-    qubit_names = [q.name for q in qubits]
-    n_amp = len(ds.coords["amp_prefactor"])
-
-    fidelity_map = np.zeros((len(qubit_names), n_amp))
-
-    for qi, q_name in enumerate(qubit_names):
-        for ai in range(n_amp):
-            Ig = ds["Ig"].sel(qubit=q_name).isel(amp_prefactor=ai).values
-            Qg = ds["Qg"].sel(qubit=q_name).isel(amp_prefactor=ai).values
-            Ie = ds["Ie"].sel(qubit=q_name).isel(amp_prefactor=ai).values
-            Qe = ds["Qe"].sel(qubit=q_name).isel(amp_prefactor=ai).values
-            If = ds["If"].sel(qubit=q_name).isel(amp_prefactor=ai).values
-            Qf = ds["Qf"].sel(qubit=q_name).isel(amp_prefactor=ai).values
-            fidelity_map[qi, ai] = _gef_fidelity(Ig, Qg, Ie, Qe, If, Qf)
-
-    fidelity_da = xr.DataArray(
-        fidelity_map,
-        dims=["qubit", "amp_prefactor"],
-        coords={"qubit": qubit_names, "amp_prefactor": ds.coords["amp_prefactor"]},
-        attrs={"long_name": "g/e/f discrimination fidelity"},
-    )
-    ds_fit_list = []
-    fit_results = {}
-
-    for qubit in qubits:
-        q = qubit.name
-        fid_q = fidelity_da.sel(qubit=q)
-
-        # Light smoothing before argmax to reduce shot noise
-        fid_smooth = fid_q.rolling(amp_prefactor=3, center=True, min_periods=1).mean()
-        best_ai = int(fid_smooth.argmax(dim="amp_prefactor"))
-        opt_factor = float(ds.coords["amp_prefactor"].isel(amp_prefactor=best_ai).values)
-        current_amp = float(qubit.resonator.operations[node.parameters.operation].amplitude)
-        opt_amp = opt_factor * current_amp
-        max_fid = float(fid_q.isel(amp_prefactor=best_ai).values)
-
-        success = np.isfinite(opt_factor) and opt_factor > 0 and max_fid > 1.0 / 3.0
-
-        fit_results[q] = FitParameters(
-            optimal_amp_factor=opt_factor,
-            optimal_amp=opt_amp,
-            max_fidelity=max_fid,
-            success=success,
-        )
-
-        ds_fit_list.append(
-            xr.Dataset({
-                "fidelity_gef": fid_q,
-                "optimal_amp_factor": xr.DataArray(opt_factor),
-                "optimal_amp": xr.DataArray(opt_amp),
-                "max_fidelity": xr.DataArray(max_fid),
-                "success": xr.DataArray(success),
-            }).expand_dims(qubit=[q])
-        )
-
-    ds_fit = xr.concat(ds_fit_list, dim="qubit")
+def fit_raw_data(ds: xr.Dataset, node: QualibrationNode) -> Tuple[xr.Dataset, dict[str, FitParameters]]:
+    """Fit centroid-distance data and extract optimal power for each qubit."""
+    ds_fit = ds.groupby("qubit").apply(fit_routine, node=node)
+    ds_fit, fit_results = _extract_relevant_fit_parameters(ds_fit)
     return ds_fit, fit_results
 
 
-# ── True 3-state fidelity helpers ─────────────────────────────────────────────
+def _extract_relevant_fit_parameters(ds_fit: xr.Dataset):
+    """Extract fit parameters into a typed dictionary."""
+    fit_results = {}
+    for q in ds_fit.qubit.values:
 
-def _rotate_iq(I, Q, angle):
-    C, S = np.cos(angle), np.sin(angle)
-    return I * C - Q * S, I * S + Q * C
+        def _get(name, default):
+            try:
+                return type(default)(ds_fit[name].sel(qubit=q).item())
+            except Exception:
+                return default
+
+        fit_results[q] = FitParameters(
+            optimal_amp_prefactor=float(ds_fit.optimal_amp_prefactor.sel(qubit=q).item()),
+            optimal_amplitude=float(ds_fit.optimal_amplitude.sel(qubit=q).item()),
+            success=bool(ds_fit.success.sel(qubit=q).item()),
+            prominence_snr=_get("prominence_snr", float("nan")),
+            note=_get("opt_note", ""),
+        )
+    return ds_fit, fit_results
 
 
-def _ge_rotation_angle(Ig, Qg, Ie, Qe) -> float:
-    angle = np.arctan2(np.mean(Qe) - np.mean(Qg), np.mean(Ig) - np.mean(Ie))
-    C, S = np.cos(angle), np.sin(angle)
-    if np.mean((Ig - Ie) * C - (Qg - Qe) * S) > 0:
-        angle += np.pi
-    return float(angle)
-
-
-def _gef_fidelity(Ig, Qg, Ie, Qe, If, Qf) -> float:
-    angle = _ge_rotation_angle(Ig, Qg, Ie, Qe)
-    Ig_rot, Qg_rot = _rotate_iq(Ig, Qg, angle)
-    Ie_rot, Qe_rot = _rotate_iq(Ie, Qe, angle)
-    If_rot, Qf_rot = _rotate_iq(If, Qf, angle)
-
-    ef_i = np.concatenate([Ie_rot, If_rot])
-    res_i = minimize_scalar(
-        lambda t: np.sum(Ig_rot > t) + np.sum(ef_i < t),
-        bounds=(min(Ig_rot.min(), ef_i.min()), max(Ig_rot.max(), ef_i.max())),
-        method="bounded",
+def fit_routine(ds: xr.Dataset, node: QualibrationNode) -> xr.Dataset:
+    """Argmax of the smoothed min pairwise-separation curve, gated by prominence."""
+    del node
+    ds = ds.assign(
+        {
+            "Dge": np.sqrt((ds.Ig - ds.Ie) ** 2 + (ds.Qg - ds.Qe) ** 2),
+            "Def": np.sqrt((ds.Ie - ds.If) ** 2 + (ds.Qe - ds.Qf) ** 2),
+            "Dgf": np.sqrt((ds.Ig - ds.If) ** 2 + (ds.Qg - ds.Qf) ** 2),
+        }
     )
-    t_i = res_i.x
-
-    res_q = minimize_scalar(
-        lambda t: np.sum(Qf_rot > t) + np.sum(Qe_rot < t),
-        bounds=(min(Qe_rot.min(), Qf_rot.min()), max(Qe_rot.max(), Qf_rot.max())),
-        method="bounded",
+    ds["Distance"] = ds[["Dge", "Def", "Dgf"]].to_array().min("variable")
+    smoothed_distance = ds.Distance.rolling({"amp_prefactor": 3}, center=True, min_periods=1).mean()
+    ds["Distance_smooth"] = smoothed_distance
+    quality = argmax_with_quality(ds.amp_prefactor.values, np.asarray(smoothed_distance.data, dtype=float).reshape(-1))
+    optimal_amp_prefactor = smoothed_distance.idxmax("amp_prefactor")
+    optimal_amplitude = ds.readout_amplitude.sel(amp_prefactor=optimal_amp_prefactor)
+    success = bool(quality.success and np.all(np.isfinite(np.atleast_1d(optimal_amplitude.data))))
+    if quality.note:
+        logging.getLogger(__name__).warning("gef power opt %s: %s", str(np.atleast_1d(ds.qubit.data)[0]), quality.note)
+    return ds.assign(
+        {
+            "optimal_amp_prefactor": optimal_amp_prefactor,
+            "optimal_amplitude": optimal_amplitude,
+            "success": success,
+            "prominence_snr": quality.prominence_snr,
+            "opt_note": quality.note,
+        }
     )
-    t_q = res_q.x
-
-    def classify(I_r, Q_r):
-        not_g = I_r > t_i
-        n = len(I_r)
-        return float(np.sum(~not_g) / n), float(np.sum(not_g & (Q_r >= t_q)) / n), float(np.sum(not_g & (Q_r < t_q)) / n)
-
-    gg, ge, gf = classify(Ig_rot, Qg_rot)
-    eg, ee, ef = classify(Ie_rot, Qe_rot)
-    fg, fe, ff = classify(If_rot, Qf_rot)
-
-    return float(1.0 - (ge + eg + fg + gf + ef + fe) / 2.0)

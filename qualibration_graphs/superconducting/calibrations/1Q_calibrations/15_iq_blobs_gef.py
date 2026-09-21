@@ -8,6 +8,7 @@ import xarray as xr
 from calibration_utils.iq_blobs_ef import (
     Parameters,
     fit_raw_data,
+    gef_centers_in_raw_adc,
     log_fitted_results,
     plot_confusion_matrices,
     plot_iq_blobs,
@@ -282,10 +283,15 @@ def update_state(node: QualibrationNode[Parameters, Quam]):
             fr = node.results["fit_results"][q.name]
             operation = q.resonator.operations[node.parameters.operation]
 
-            # Blob centres converted to raw ADC units (used by readout_state_gef())
-            node.machine.qubits[q.name].resonator.gef_centers = (
-                node.results["ds_fit"].sel(qubit=q.name).center_matrix.data * operation.length / 2**12
-            ).tolist()
+            # Blob centres converted to raw ADC units (used by readout_state_gef()).
+            # process_raw_dataset() scales I/Q with convert_IQ_to_V, which always uses
+            # operations["readout"].length, so the inverse must use that same length even when the
+            # node played the longer readout_GEF pulse (fix taken from QM main: using the GEF pulse
+            # length inflates the centres by L_GEF/L_readout and mis-assigns |e> as |g>).
+            node.machine.qubits[q.name].resonator.gef_centers = gef_centers_in_raw_adc(
+                node.results["ds_fit"].sel(qubit=q.name).center_matrix.data,
+                q.resonator.operations["readout"].length,
+            )
 
             # 1D rotated-threshold classifier (in volts)
             node.machine.qubits[q.name].gef_rotation_angle = fr["rotation_angle_rad"]

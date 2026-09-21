@@ -1,327 +1,296 @@
 """Plotting utilities for pi vs flux calibration visualizations."""
 
-from typing import Dict, List, Optional, Tuple, Union
-
-from .analysis import FluxDistortionExpFitResult
+from typing import Any, Dict, Optional
 
 import matplotlib.pyplot as plt
 import numpy as np
 import xarray as xr
-from quam_builder.architecture.superconducting.qubit import AnyTransmon
+from matplotlib.axes import Axes
+from qualibration_libs.plotting import QubitGrid, grid_iter
 
 
-# ---------------------------------------------------------------------------
-# Helper to get qubit names from either QubitList or plain list of strings
-# ---------------------------------------------------------------------------
-
-def _qubit_names(qubits) -> List[str]:
-    """Return a list of qubit name strings regardless of input type."""
-    # Abstracts away whether the caller passes a QubitList object or a plain list so all plotting functions can work uniformly.
-    if hasattr(qubits, "get_names"):
-        return qubits.get_names()
-    return [q.name if hasattr(q, "name") else str(q) for q in qubits]
-
-
-# ---------------------------------------------------------------------------
-# Raw spectroscopy heatmaps
-# ---------------------------------------------------------------------------
-
-def plot_iq_abs_heatmap(ds: xr.Dataset, qubits, log_scale: bool = False):
-    """Plot the raw spectroscopy response vs (time, frequency) as a pcolormesh per qubit.
-
-    Uses ``IQ_abs`` when available (IQ acquisition); falls back to ``state``
-    when the node was run with state discrimination. Returns a single
-    matplotlib Figure, or ``None`` if neither signal variable is present.
-    """
-    # Provides a 2-D overview of the raw spectroscopy response across all delay times, making it easy to visually verify that the qubit resonance dip is tracked correctly before fitting.
-    if "IQ_abs" in ds.data_vars:
-        signal_var = "IQ_abs"
-        cbar_label = "|IQ| (V)"
-        title_label = "|IQ|"
-    elif "state" in ds.data_vars:
-        signal_var = "state"
-        cbar_label = "State"
-        title_label = "State"
+def _unpack_fit(q_fit, y_data):
+    """Return ``(a_tau_tuple, a_dc)`` from a dataclass or dict fit result."""
+    if hasattr(q_fit, "a_tau_tuple"):
+        components = q_fit.a_tau_tuple if q_fit.a_tau_tuple is not None else []
+        a_dc = getattr(q_fit, "a_dc", np.nan)
+    elif isinstance(q_fit, dict):
+        components = q_fit.get("a_tau_tuple") or q_fit.get("components") or []
+        a_dc = q_fit.get("a_dc", np.nan)
     else:
-        return None
-
-    names = _qubit_names(qubits)
-    n = len(names)
-    fig, axes = plt.subplots(1, n, figsize=(6 * n, 5), squeeze=False)
-    times = ds.time.values
-
-    for ax, qname in zip(axes[0], names):
-        q_ds = ds.sel(qubit=qname)
-        freq_ghz = q_ds["freq_full"].values / 1e9
-        signal = q_ds[signal_var].values
-
-        im = ax.pcolormesh(times, freq_ghz, signal, shading="auto", cmap="viridis")
-        fig.colorbar(im, ax=ax).set_label(cbar_label)
-        if log_scale:
-            ax.set_xscale("log")
-        ax.set_xlabel("Time (ns)")
-        ax.set_ylabel("Frequency (GHz)")
-        ax.set_title(qname)
-
-    scale = " [log]" if log_scale else ""
-    fig.suptitle(f"{title_label} vs (time, freq){scale}", y=1.02)
-    fig.tight_layout()
-    return fig
+        components, a_dc = [], np.nan
+    if not components and np.all(np.isnan(y_data)):
+        return [], np.nan
+    return list(components), float(a_dc) if a_dc is not None else np.nan
 
 
-def plot_phase_heatmap(ds: xr.Dataset, qubits):
-    """Plot phase vs (time, frequency) for each qubit.
-
-    Returns a single matplotlib Figure, or ``None`` when the dataset has no
-    ``phase`` variable (e.g. state-discrimination runs, which only record state).
-    """
-    # Complements the |IQ| heatmap by showing the phase signature of the resonance, which can reveal phase-wrapping or calibration issues that are invisible in the amplitude channel.
-    if "phase" not in ds.data_vars:
-        return None
-
-    names = _qubit_names(qubits)
-    n = len(names)
-    fig, axes = plt.subplots(1, n, figsize=(6 * n, 5), squeeze=False)
-    times = ds.time.values
-
-    for ax, qname in zip(axes[0], names):
-        q_ds = ds.sel(qubit=qname)
-        freq_ghz = q_ds["freq_full"].values / 1e9
-        phase = q_ds["phase"].values  # (time, detuning)
-
-        im = ax.pcolormesh(
-            times, freq_ghz, phase.T,
-            shading="auto", cmap="RdBu_r", vmin=-np.pi, vmax=np.pi,
-        )
-        fig.colorbar(im, ax=ax).set_label("Phase (rad)")
-        ax.set_xlabel("Time (ns)")
-        ax.set_ylabel("Frequency (GHz)")
-        ax.set_title(qname)
-
-    fig.suptitle("Phase vs (time, freq)", y=1.02)
-    fig.tight_layout()
-    return fig
-
-
-# ---------------------------------------------------------------------------
-# 1-D line plots
-# ---------------------------------------------------------------------------
-
-def plot_center_freqs(ds: xr.Dataset, qubits, log_scale: bool = False):
-    """Plot qubit frequency vs time for each qubit.
-
-    When qubit objects expose ``xy.RF_frequency``, the y-axis shows the
-    absolute qubit frequency (GHz).  Otherwise falls back to raw
-    ``center_freqs`` values.
-
-    Returns a single matplotlib Figure.
-    """
-    # Shows how the extracted qubit resonance frequency relaxes after the flux pulse, which is the intermediate result used to compute the flux step response before exponential fitting.
-    names = _qubit_names(qubits)
-    n = len(names)
-    fig, axes = plt.subplots(1, n, figsize=(6 * n, 4), squeeze=False)
-    times = ds.time.values
-
-    for ax, qname, q in zip(axes[0], names, qubits):
-        cf = ds.sel(qubit=qname).center_freqs.values
-        rf = getattr(getattr(q, "xy", None), "RF_frequency", None)
-        if rf is not None:
-            y = (cf + rf) / 1e9
-            ax.set_ylabel("Qubit frequency (GHz)")
-        else:
-            y = cf / 1e9
-            ax.set_ylabel("Center frequency (GHz)")
-        ax.plot(times, y, marker="o", ms=4, lw=1.2)
-        if log_scale:
-            ax.set_xscale("log")
-            ax.grid(True, which="both")
-        else:
-            ax.grid(True)
-        ax.set_xlabel("Time (ns)")
-        ax.set_title(qname)
-
-    scale = " (log scale)" if log_scale else ""
-    fig.suptitle(f"Qubit frequency shift vs time after flux pulse{scale}")
-    fig.tight_layout()
-    return fig
-
-
-def plot_flux_response(ds: xr.Dataset, qubits, log_scale: bool = False):
-    """Plot flux response vs time for each qubit.
-
-    Returns a single matplotlib Figure.
-    """
-    # Displays the flux step response (frequency converted to flux units) that the exponential model is fitted to; confirms whether the distortion tails are visible and well-resolved.
-    names = _qubit_names(qubits)
-    n = len(names)
-    fig, axes = plt.subplots(1, n, figsize=(6 * n, 4), squeeze=False)
-    times = ds.time.values
-
-    for ax, qname in zip(axes[0], names):
-        fr = ds.sel(qubit=qname).flux_response.values
-        ax.plot(times, fr, lw=1.5)
-        if log_scale:
-            ax.set_xscale("log")
-            ax.grid(True, which="both")
-        else:
-            ax.grid(True)
-        ax.set_xlabel("Time (ns)")
-        ax.set_ylabel("Flux response (V)")
-        ax.set_title(qname)
-
-    scale = " (log scale)" if log_scale else ""
-    fig.suptitle(f"Flux response vs time after flux pulse{scale}")
-    fig.tight_layout()
-    return fig
-
-
-# ---------------------------------------------------------------------------
-# Spectroscopy curve used for freq-to-flux mapping
-# ---------------------------------------------------------------------------
-
-def plot_spectroscopy_curve(ds: xr.Dataset, qubits) -> Optional[plt.Figure]:
-    """Plot the extracted spectroscopy freq-vs-flux curve stored in *ds*.
-
-    Reads from ``spec_curve_flux`` / ``spec_curve_freq`` data variables
-    written by ``fit_raw_data()``.
-    Returns a Figure, or ``None`` if no spectroscopy curve data is present.
-    """
-    # Lets the operator verify that the DP-extracted dispersion curve used for frequency-to-flux mapping is physically sensible before trusting the fitted distortion parameters.
-    if "spec_curve_flux" not in ds or "spec_curve_freq" not in ds:
-        return None
-
-    run_id = ds.attrs.get("spectroscopy_run_id", "?")
-    names = _qubit_names(qubits)
-    n = len(names)
-    fig, axes = plt.subplots(1, n, figsize=(6 * n, 4), squeeze=False)
-
-    spec_qubits = ds["spec_curve_flux"].spec_qubit.values.tolist()
-
-    for ax, qname in zip(axes[0], names):
-        if qname not in spec_qubits:
-            ax.set_title(f"{qname} — no curve")
-            continue
-        flux_arr = ds["spec_curve_flux"].sel(spec_qubit=qname).values
-        freq_arr = ds["spec_curve_freq"].sel(spec_qubit=qname).values / 1e9
-        ax.plot(flux_arr, freq_arr, lw=1.5)
-        ax.set_xlabel("Flux bias (V)")
-        ax.set_ylabel("Qubit frequency (GHz)")
-        ax.set_title(qname)
-        ax.grid(True)
-
-    fig.suptitle(f"Spectroscopy curve used (run #{run_id})")
-    fig.tight_layout()
-    return fig
-
-
-# ---------------------------------------------------------------------------
-# Exponential fit overlay (existing)
-# ---------------------------------------------------------------------------
-
-def plot_fit(ds: xr.Dataset, qubits: List[AnyTransmon], fit_results: Dict[str, FluxDistortionExpFitResult]):
-    """
-    Plots pi vs flux response with exponential decay fits for the given qubits.
-
-    Parameters
-    ----------
-    ds : xr.Dataset
-        The dataset containing the flux response data.
-    qubits : list of AnyTransmon
-        A list of qubits to plot.
-    fit_results : Dict
-        The dictionary containing the fit parameters.
-
-    Returns
-    -------
-    Figure
-        The matplotlib figure object containing the plots.
-
-    Notes
-    -----
-    - The function creates plots for each qubit showing flux response over time.
-    - Each plot contains the raw data and the fitted exponential curves.
-    """
-    # Iterates over qubits and delegates to plot_individual_fit to render the exponential model overlay, skipping qubits whose flux_response is entirely NaN.
-    # grid = QubitGrid(ds, [q.grid_location for q in qubits])
-    fig = None
-    for q in qubits:
-        t_data = ds.time.values
-        y_data = ds.flux_response.sel(qubit=q.name).values
-        if np.all(np.isnan(y_data)):
-            continue
-
-        components = fit_results[q.name]["a_tau_tuple"]
-        a_dc = fit_results[q.name]["a_dc"]
-
-        # Guard against NaN or None DC term for formatting & model building
-        if a_dc is None or (isinstance(a_dc, (float, np.floating)) and np.isnan(a_dc)):
-            # If we can't determine DC term, approximate from tail of data
-            a_dc = float(y_data[-5:].mean()) if len(y_data) >= 5 else float(y_data.mean())
-
-        fig, _ = plot_individual_fit(t_data, y_data, components=components, a_dc=a_dc)
-
-    return fig
-
-
-def plot_individual_fit(t_data: np.ndarray, y_data: np.ndarray, components: List[Tuple[float, float]], a_dc: float):
-    """Plot exponential fit results with both linear and log scales.
-
-    Args:
-        t_data (np.ndarray): Time points in nanoseconds
-        y_data (np.ndarray): Measured flux response data
-        components (List[Tuple[float, float]]): List of (amplitude, tau) pairs for each fitted component
-        a_dc (float): Constant term
-
-    Returns:
-        tuple: (fig, axs) where:
-            - fig: Figure object
-            - axs: List of axes objects
-    """
-    # Renders the fitted sum-of-exponentials on both linear and log time axes so both fast and slow distortion poles are clearly visible for quality assessment.
+def _exp_fit_curve(t_data, components, a_dc):
+    """Return ``(y_fit, fit_text)`` for an exponential sum."""
     fit_text = f"a_dc = {a_dc:.3f}\n"
     y_fit = np.ones_like(t_data, dtype=float) * a_dc
     for i, (amp, tau) in enumerate(components):
         y_fit += amp * np.exp(-t_data / tau)
         fit_text += f"a{i + 1} = {amp / a_dc:.3f}, τ{i + 1} = {tau:.0f}ns\n"
+    return y_fit, fit_text
 
-    fig, axs = plt.subplots(1, 2, figsize=(12, 5))
 
-    # First subplot - linear scale
-    axs[0].plot(t_data, y_data, ".--", label="Data")
-    axs[0].plot(t_data, y_fit, label="Fit")
-    axs[0].text(
-        0.98,
-        0.5,
-        fit_text,
-        transform=axs[0].transAxes,
-        fontsize=10,
-        horizontalalignment="right",
-        verticalalignment="center",
-    )
-    axs[0].set_xlabel("Time (ns)")
-    axs[0].set_ylabel("Flux Response")
-    axs[0].legend()
-    axs[0].grid(True)
-    axs[0].ticklabel_format(axis="x", style="sci", scilimits=(0, 0))
+# ---------------------------------------------------------------------------
+# Per-axis plotters (qubit-agnostic; used by ``plot_raw_data_with_fit``)
+# ---------------------------------------------------------------------------
 
-    # Second subplot - log scale
-    axs[1].plot(t_data, y_data, ".--", label="Data")
-    axs[1].plot(t_data, y_fit, label="Fit")
-    axs[1].text(
-        0.98,
-        0.5,
-        fit_text,
-        transform=axs[1].transAxes,
-        fontsize=10,
-        horizontalalignment="right",
-        verticalalignment="center",
-    )
-    axs[1].set_xlabel("Time (ns)")
-    axs[1].set_ylabel("Flux Response")
-    axs[1].set_xscale("log")
-    axs[1].legend(loc="best")
-    axs[1].grid(True)
 
-    fig.tight_layout()
+def plot_center_freq(
+    ax: Axes,
+    ds: xr.Dataset,
+    qubit: dict,
+    *,
+    rf_frequency: Optional[float] = None,
+    log_scale: bool = False,
+) -> None:
+    """Plot qubit frequency vs flux-pulse duration on one axis."""
+    qname = qubit["qubit"]
+    times = ds.time.values
+    cf = ds.sel(qubit=qname).center_freqs.values
+    if rf_frequency is not None:
+        y = (cf + rf_frequency) / 1e9
+        ylabel = "Qubit frequency (GHz)"
+    else:
+        y = cf / 1e9
+        ylabel = "Center frequency (GHz)"
+    ax.plot(times, y, marker="o", ms=4, lw=1.2)
+    if log_scale:
+        ax.set_xscale("log")
+        ax.grid(True, which="both")
+    else:
+        ax.grid(True)
+    ax.set_xlabel("Time (ns)", fontsize=14)
+    ax.set_ylabel(ylabel, fontsize=14)
+    ax.set_title(qname)
+    ax.tick_params(axis="both", labelsize=12)
 
-    return fig, axs
+
+def plot_flux_response(
+    ax: Axes,
+    ds: xr.Dataset,
+    qubit: dict,
+    fit: Any = None,
+    *,
+    log_scale: bool = False,
+) -> None:
+    """Plot flux step response vs time on one axis, optionally with the IIR fit."""
+    qname = qubit["qubit"]
+    t_data = np.asarray(ds.time.values, dtype=float)
+    y_data = np.asarray(ds.flux_response.sel(qubit=qname).values, dtype=float)
+    ax.plot(t_data, y_data, ".--", label="Data")
+
+    if fit is not None:
+        components, a_dc = _unpack_fit(fit, y_data)
+        if components and np.isfinite(a_dc):
+            y_fit, fit_text = _exp_fit_curve(t_data, components, a_dc)
+            ax.plot(t_data, y_fit, "-", label="Fit")
+            ax.text(
+                0.98,
+                0.5,
+                fit_text,
+                transform=ax.transAxes,
+                fontsize=12,
+                horizontalalignment="right",
+                verticalalignment="center",
+            )
+
+    if log_scale:
+        ax.set_xscale("log")
+        ax.grid(True, which="both")
+    else:
+        ax.grid(True)
+        ax.ticklabel_format(axis="x", style="sci", scilimits=(0, 0))
+    ax.set_xlabel("Time (ns)", fontsize=14)
+    ax.set_ylabel("Flux response (V)", fontsize=14)
+    ax.set_title(qname)
+    ax.tick_params(axis="both", labelsize=12)
+    ax.legend(loc="best", fontsize=12)
+
+
+def plot_raw_data_with_fit(
+    ds: xr.Dataset,
+    qubits,
+    fit_results: Dict,
+    *,
+    debug: bool = False,
+    log_scale: bool = False,
+) -> Dict[str, plt.Figure]:
+    """Default figures: flux response (with IIR fit) only.
+
+    With ``debug=True``: spectroscopy heatmap (or center frequency trace),
+    and the measured freq-vs-flux curve used for inversion when available.
+    """
+    grid_locations = [q.grid_location for q in qubits]
+    rf_by_name = {q.name: getattr(getattr(q, "xy", None), "RF_frequency", None) for q in qubits}
+
+    figures: Dict[str, plt.Figure] = {}
+
+    grid_flux = QubitGrid(ds, grid_locations)
+    for ax, qubit in grid_iter(grid_flux):
+        plot_flux_response(
+            ax,
+            ds,
+            qubit,
+            fit=fit_results.get(qubit["qubit"]),
+            log_scale=log_scale,
+        )
+    grid_flux.fig.suptitle("Flux response vs time after flux pulse", fontsize=16)
+    grid_flux.fig.set_size_inches(15, 9)
+    grid_flux.fig.tight_layout()
+    figures["flux_response"] = grid_flux.fig
+
+    if not debug:
+        return figures
+
+    has_spectroscopy_map = "IQ_abs" in ds.data_vars or "state" in ds.data_vars
+    if has_spectroscopy_map and "center_freqs" in ds:
+        title_label = "|IQ|" if "IQ_abs" in ds.data_vars else "State"
+        grid_spec = QubitGrid(ds, grid_locations)
+        for ax, qubit in grid_iter(grid_spec):
+            plot_iq_abs(
+                ax,
+                ds,
+                qubit,
+                grid_spec.fig,
+                log_scale=log_scale,
+                overlay_center_freq=True,
+                rf_frequency=rf_by_name.get(qubit["qubit"]),
+            )
+        grid_spec.fig.suptitle(
+            f"Debug: {title_label} vs (time, frequency) with extracted center frequency",
+            fontsize=16,
+        )
+        grid_spec.fig.set_size_inches(15, 9)
+        grid_spec.fig.tight_layout()
+        figures["spectroscopy"] = grid_spec.fig
+    elif "center_freqs" in ds:
+        grid_cf = QubitGrid(ds, grid_locations)
+        for ax, qubit in grid_iter(grid_cf):
+            plot_center_freq(
+                ax,
+                ds,
+                qubit,
+                rf_frequency=rf_by_name.get(qubit["qubit"]),
+                log_scale=log_scale,
+            )
+        grid_cf.fig.suptitle("Debug: Qubit frequency shift vs time after flux pulse", fontsize=16)
+        grid_cf.fig.set_size_inches(15, 9)
+        grid_cf.fig.tight_layout()
+        figures["center_freq"] = grid_cf.fig
+
+    if "spec_curve_flux" in ds and "spec_curve_freq" in ds:
+        grid_curve = QubitGrid(ds, grid_locations)
+        source_label = ds.attrs.get("freq_to_flux_sources", ds.attrs.get("freq_to_flux_source", "measured"))
+        spec_qubits = ds["spec_curve_flux"].spec_qubit.values.tolist()
+        n_plotted = 0
+        for ax, qubit in grid_iter(grid_curve):
+            qname = qubit["qubit"]
+            plot_freq_vs_flux_curve(ax, ds, qubit, source_label=source_label)
+            if qname in spec_qubits:
+                flux_arr = ds["spec_curve_flux"].sel(spec_qubit=qname).values
+                freq_arr = ds["spec_curve_freq"].sel(spec_qubit=qname).values
+                if np.isfinite(flux_arr).any() and np.isfinite(freq_arr).any():
+                    n_plotted += 1
+        if n_plotted:
+            grid_curve.fig.suptitle(f"Debug: Freq-vs-flux curve used ({source_label})", fontsize=16)
+            grid_curve.fig.set_size_inches(15, 9)
+            grid_curve.fig.tight_layout()
+            figures["freq_vs_flux_curve"] = grid_curve.fig
+        else:
+            plt.close(grid_curve.fig)
+
+    return figures
+
+
+# ---------------------------------------------------------------------------
+# Debug figures (``debug_plots=True``)
+# ---------------------------------------------------------------------------
+
+
+def plot_iq_abs(
+    ax: Axes,
+    ds: xr.Dataset,
+    qubit: dict,
+    fig: plt.Figure,
+    *,
+    log_scale: bool = False,
+    overlay_center_freq: bool = False,
+    rf_frequency: Optional[float] = None,
+) -> None:
+    """Plot |IQ| or state heatmap vs (time, frequency) on one axis."""
+    if "IQ_abs" in ds.data_vars:
+        signal_var = "IQ_abs"
+        cbar_label = "|IQ| (V)"
+    else:
+        signal_var = "state"
+        cbar_label = "State"
+
+    qname = qubit["qubit"]
+    times = ds.time.values
+    q_ds = ds.sel(qubit=qname)
+    freq_ghz = q_ds["freq_full"].values / 1e9
+    freq_dim = "detuning" if "detuning" in q_ds[signal_var].dims else "freq"
+    signal = q_ds[signal_var].transpose(freq_dim, "time").values
+    im = ax.pcolormesh(times, freq_ghz, signal, shading="auto", cmap="viridis")
+    fig.colorbar(im, ax=ax).set_label(cbar_label)
+
+    if overlay_center_freq and "center_freqs" in ds:
+        cf = np.asarray(q_ds.center_freqs.values, dtype=float)
+        if rf_frequency is not None:
+            freq_line_ghz = (cf + rf_frequency) / 1e9
+        else:
+            freq_line_ghz = cf / 1e9
+        ax.plot(
+            times,
+            freq_line_ghz,
+            color="darkred",
+            lw=2.5,
+            marker="o",
+            ms=7,
+            mfc="darkred",
+            mec="white",
+            mew=1.0,
+            label="Center freq",
+            zorder=5,
+        )
+        ax.legend(loc="upper right", fontsize=10)
+
+    if log_scale:
+        ax.set_xscale("log")
+        ax.grid(True, which="both")
+    ax.set_xlabel("Time (ns)")
+    ax.set_ylabel("Frequency (GHz)")
+    ax.set_title(qname)
+    ax.tick_params(axis="both", labelsize=12)
+
+
+def plot_freq_vs_flux_curve(
+    ax: Axes,
+    ds: xr.Dataset,
+    qubit: dict,
+    *,
+    source_label: str = "measured",
+) -> None:
+    """Plot the freq-vs-flux curve used for inversion on one axis."""
+    qname = qubit["qubit"]
+    if "spec_curve_flux" not in ds or "spec_curve_freq" not in ds:
+        ax.set_title(f"{qname} — no curve")
+        return
+    spec_qubits = ds["spec_curve_flux"].spec_qubit.values.tolist()
+    if qname not in spec_qubits:
+        ax.set_title(f"{qname} — no curve")
+        return
+    flux_arr = ds["spec_curve_flux"].sel(spec_qubit=qname).values
+    freq_arr = ds["spec_curve_freq"].sel(spec_qubit=qname).values / 1e9
+    if not np.isfinite(flux_arr).any() or not np.isfinite(freq_arr).any():
+        ax.set_title(f"{qname} — no curve")
+        return
+    ax.plot(flux_arr, freq_arr, lw=1.5)
+    ax.set_xlabel("Flux bias (V)")
+    ax.set_ylabel("Qubit frequency (GHz)")
+    ax.set_title(qname)
+    ax.grid(True)

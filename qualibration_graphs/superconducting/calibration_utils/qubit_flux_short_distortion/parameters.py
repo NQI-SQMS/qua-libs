@@ -1,7 +1,6 @@
 """Parameter definitions for cryoscope experiment."""
 
-
-from typing import Optional
+from typing import Literal
 
 from qualang_tools.bakery import baking
 from qualibrate import NodeParameters
@@ -12,7 +11,7 @@ from qualibration_libs.parameters import CommonNodeParameters, QubitsExperimentN
 def baked_waveform(config, waveform_amp: float, qubit, max_length: int = 16):
     """Create baked pulse segments with 1ns granularity up to ``max_length`` ns.
 
-    This mirrors the previous inline implementation inside ``12b_cryoscope.py`` and is
+    This mirrors the previous inline implementation inside ``17c_qubit_flux_short_distortion.py`` and is
     extracted here so it can be shared / unit tested. Each index ``i`` (1..max_length)
     produces a baking object that plays a constant waveform of ``i`` ns with amplitude
     ``waveform_amp`` on the qubit flux line.
@@ -53,9 +52,9 @@ class NodeSpecificParameters(RunnableParameters):
     """Number of averages to perform. Default is 5000."""
     reset_type: str = "active"
     """Type of reset to perform: 'active' or 'thermal'."""
-    
-    detuning_target_in_mhz: int = 300
-    """Target detuning from sweetspot for the cryoscope pulse in MHz. Default is 300."""
+
+    detuning_in_mhz: float = 200.0
+    """Target detuning below idle frequency in MHz (positive = below idle). Default is 200.0."""
     cryoscope_len: int = 240
     """Length of the cryoscope operation in nanoseconds. Default is 240."""
     num_frames: int = 17
@@ -65,22 +64,24 @@ class NodeSpecificParameters(RunnableParameters):
     use_fir: bool = False
     """Run FIR analysis after IIR. Default False."""
     fir_max_taps: int = 48
-    """Upper bound for forward and inverse FIR length."""
+    """Upper bound on forward/inverse FIR tap count for auto L selection."""
 
-    update_iir: bool = False
-    """Push IIR exponential filter into state on this run."""
+    update_state: bool = False
+    """Master gate for writing fitted filters into QUAM state."""
+    update_state_from_GUI: bool = False
+    """When re-analysing via ``load_data_id``, enable ``update_state`` from the GUI."""
+    update_iir: bool = True
+    """When ``update_state`` is set, append IIR taps to ``exponential_filter``."""
     update_fir: bool = False
-    """Push FIR feedforward filter into state on this run."""
+    """When ``update_state`` is set, write ``feedforward_filter`` from FIR analysis."""
 
-    # Dispersion-curve-based amplitude (Path 1: spectroscopy, Path 2: Ramsey vs flux)
-    use_spectroscopy_data: bool = False
-    """Use qubit spectroscopy vs Z-flux run to compute cryoscope flux amplitude (Path 1)."""
-    spectroscopy_run_id: Optional[int] = None
-    """Run ID of the qubit spectroscopy vs Z-flux dataset (required when use_spectroscopy_data=True)."""
-    use_ramsey_data: bool = False
-    """Use Ramsey vs Z-flux data to compute cryoscope flux amplitude."""
-    ramsey_run_id: Optional[int] = None
-    """Run ID of a previous Ramsey vs Z-flux calibration experiment."""
+    freq_to_flux_source: Literal["auto", "ramsey", "spectroscopy", "quad_term"] = "auto"
+    """Which frequency->voltage relation to use when picking the cryoscope Z amplitude and when converting the measured f(t) into a flux step response. 'auto' (default) tries Ramsey vs flux (09a), then qubit spectroscopy vs flux (03b), then the quadratic freq_vs_flux_01_quad_term; the other values force one specific source. Run IDs are never entered by hand: they are read from each qubit's extras ('ramsey_vs_flux_calibration_load_id' for 09a, 'qubit_spectroscopy_vs_flux_load_id' for 03b), so run those nodes with save_load_id=True first."""
+    debug_plots: bool = False
+    """If True, show diagnostic figures: cryoscope frequency/phase/freq-vs-flux,
+    FIR resampled grid, raw I vs frame, and all FIR diagnostic plots."""
+    log_time_axis: bool = False
+    """If True, plot flux response (and debug cryoscope frequency) vs log time; else linear."""
 
 
 class Parameters(
