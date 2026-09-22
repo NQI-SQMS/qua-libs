@@ -168,6 +168,16 @@ See [`cavity_calibrations/`](../cavity_calibrations/README.md) for the cavity-sp
 
 A batch of CZ-calibration-focused nodes and helper `calibration_utils/` folders that had entered this repo via an unrelated branch merge (not part of this project) were removed on 2026-09-17; see git history for details.
 
+**Relationship to QM main (merged 2026-09-21).** QM's newer versions are used everywhere except three areas where this branch deliberately keeps its own version, because the SRF adaptive graphs and notebooks depend on parameters QM's versions do not have:
+
+| Node | Util | Kept-local features | QM change not adopted |
+|------|------|---------------------|-----------------------|
+| `02a_resonator_spectroscopy` | `resonator_spectroscopy/` | `readout_power_dbm`, `run_circle_fit`, `max_amp`, `save_readout_amplitude`, error codes | v2 rewrite with nested `sweep`/`analysis`/`escalation` parameters (#567) |
+| `04b_power_rabi` | `power_rabi/` | `use_adaptive`, `operation_length_in_ns`, `PowerRabiErrorCode` | fit-quality gates and state-buffer fix (#570) |
+| `15_iq_blobs_gef` | `iq_blobs_ef/` | `ge_pi_pulse` / `ef_pi_pulse`, LDA and two-cut classifiers | refactor onto `common_utils` helpers and the `active_gef` reset type (#595) |
+
+QM's GEF-centres scaling fix (`gef_centers_in_raw_adc`) was ported into node 15. QM now also ships an equivalent of `14e_readout_gef_power_optimization` (`14b_gef_readout_power_optimization`); ours uses its own util folder, `readout_gef_power_optimization_sqms/`. Re-porting the local features onto QM's APIs is the main step before proposing these changes to QM.
+
 ---
 
 ## Nodes added by NQI-SQMS
@@ -284,7 +294,7 @@ The following QM nodes were modified. Changes are grouped by theme.
 
 ### Additional modifications
 
-**Affected:** `06a_ramsey.py`, `06b_echo.py`, `09a_ramsey_vs_flux_calibration.py`, `10b_drag_calibration_180_minus_180.py`, `11a_single_qubit_randomized_benchmarking.py`, `11b_single_qubit_randomized_benchmarking_interleaved.py`, `12_Qubit_Spectroscopy_E_to_F.py`, `13_power_rabi_ef.py`, `16a_xyz_delay.py`, `16b_xy_coupler_z_delay.py`, `19_zz_off_jazz.py`.
+**Affected:** `06a_ramsey.py`, `06b_echo.py`, `10b_drag_calibration_180_minus_180.py`, `11a_single_qubit_randomized_benchmarking.py`, `11b_single_qubit_randomized_benchmarking_interleaved.py`, `12_Qubit_Spectroscopy_E_to_F.py`, `13_power_rabi_ef.py`, `16a_xyz_delay.py`, `16b_xy_coupler_z_delay.py`, `19_zz_off_jazz.py`.
 
 **What changed:** Various bug fixes, parameter additions, analysis improvements, and hardware compatibility fixes across these nodes. See git diff vs. upstream/main for per-file details.
 
