@@ -290,7 +290,10 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
                     with for_(*from_array(detuning_sign, detuning_signs)):
                         for i, qubit in multiplexed_qubits.items():
                             # -- Fock state preparation --------------------------
-                            pair.fock_prep_qua(k, qubit)
+                            if node.parameters.use_per_step_parity_correction:
+                                pair.fock_prep_qua_pc(k, qubit)
+                            else:
+                                pair.fock_prep_qua(k, qubit)
 
                             # -- Prepare qubit in |f⟩ at Fock-k-shifted frequencies -
                             qubit.xy.update_frequency(ge_if_k)
@@ -343,7 +346,10 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
                                 chi_hz=chi_hz,
                                 pair=pair,
                             )
-                            qubit.xy.wait(2 * qubit.thermalization_time // 4)
+                            if node.parameters.use_active_gef_qubit_reset:
+                                qubit.reset_qubit_active_gef()
+                            else:
+                                qubit.xy.wait(2 * qubit.thermalization_time // 4)
 
                         align()
 
@@ -449,7 +455,7 @@ def update_state(node: QualibrationNode[Parameters, Quam]):
             if tr_key not in pair.transitions:
                 pair.transitions[tr_key] = SidebandTransition()
             pair.transitions[tr_key].RF_frequency = corrected_rf
-            pair.transitions[tr_key].T2_star_ns = res["T2_ramsey_ns"]
+            pair.transitions[tr_key].dephasing = res["T2_ramsey_ns"]
             if k == 0:
                 sideband_drive.RF_frequency = corrected_rf
             break

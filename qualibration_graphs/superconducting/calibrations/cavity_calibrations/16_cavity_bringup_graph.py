@@ -13,7 +13,7 @@ Calibrates a single cavity mode (alice or bob):
   → fock1_T2                     (Fock |1> T2 Ramsey)
 """
 
-from typing import List
+from typing import List, Optional
 
 from qualibrate import GraphParameters, QualibrationGraph, QualibrationLibrary
 from calibration_utils.bringup_graphs import should_repeat_displacement_vacuum
@@ -28,6 +28,20 @@ class CavityBringUpParameters(GraphParameters):
     cavity_mode_name: str = "alice"
     """Which cavity mode to calibrate: 'alice' or 'bob'."""
     max_displacement_vacuum_iterations: int = 5
+    displacement_pulse_length_ns: Optional[int] = None
+    """Desired displacement gate length [ns] (multiple of 4, >= 16), or None to keep
+    the length already stored in QUAM.  The displacement amplitude stays pinned at the
+    DAC ceiling, so the length sets alpha_max instead (alpha_max ∝ length).  With the
+    adaptive loop enabled this is the *starting* length: escalation may grow it.
+
+    Note: like cavity_mode_name, this is read when the graph is built, so overriding it
+    at run time does not reach the node -- edit the default or pass it to the node copy."""
+    displacement_amp_min: float = -4.0
+    """Lower end of the displacement sweep.  In photon units once
+    displacement_alpha_max is calibrated, but raw amplitude_scale before that, where
+    the usable range is only +/-1.9 -- so lower the magnitude for a first bring-up."""
+    displacement_amp_max: float = 4.0
+    """Upper end of the displacement sweep; see displacement_amp_min."""
 
 
 with QualibrationGraph.build(
@@ -56,8 +70,9 @@ with QualibrationGraph.build(
     displ = library.nodes["02_displacement_calibration_vacuum"].copy(
         name="displacement_calibration",
         mode_name=mode,
-        amp_min=-4.0,
-        amp_max=4.0,
+        displacement_pulse_length_ns=graph.parameters.displacement_pulse_length_ns,
+        amp_min=graph.parameters.displacement_amp_min,
+        amp_max=graph.parameters.displacement_amp_max,
         amp_points=61,
         num_shots=200,
         qubit_pulse="selective_x180",

@@ -304,7 +304,11 @@ def fit_raw_data(
                     parity_arr = np.asarray(parity_arr, dtype=float).ravel()[:n_tau]
                     t_parity_ns = parity_time_s * 1e9
                     idx = int(np.argmin(np.abs(tau_ns - t_parity_ns)))
-                    contrast = float(parity_arr[idx])
+                    # Reference state is Fock |1> (odd N), whose ideal parity is
+                    # -1 — that sign is a property of the reference state, not of
+                    # the measurement's attenuation, so it must not leak into the
+                    # normalisation factor used for arbitrary-state Wigner data.
+                    contrast = float(abs(parity_arr[idx]))
                     break
                 except Exception:
                     pass

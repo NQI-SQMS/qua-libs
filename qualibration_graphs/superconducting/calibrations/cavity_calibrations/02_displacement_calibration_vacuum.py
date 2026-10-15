@@ -29,6 +29,98 @@ from calibration_utils.displacement_calibration_vacuum import (
 
 logger = logging.getLogger(__name__)
 
+# Shortest pulse the OPX can play, and the granularity of every pulse length.
+_MIN_PULSE_LENGTH_NS = 16
+_PULSE_LENGTH_GRANULARITY_NS = 4
+# OPX+ DAC ceiling [V], and the largest amplitude_scale that is safe to request
+# (QUA itself allows |amplitude_scale| < 2).
+_MAX_VOLTAGE = 0.5
+_AMP_SCALE_LIMIT = 1.9
+# Time-like envelope attributes in the quam pulse library.  Scaling these by the
+# same factor as `length` keeps the pulse shape (and hence the photon number per
+# volt-nanosecond) unchanged when the gate length is retargeted.
+_PULSE_SHAPE_TIME_ATTRS = ("sigma", "flat_length")
+
+
+def _raw_attr(component, attr):
+    """Stored value of `attr`, before QUAM resolves any "#..." reference.
+
+    Plain attribute access returns the *resolved* value, which hides whether the
+    attribute is a link to somewhere else in the QUAM tree.  Assigning to such an
+    attribute would silently break that link, so callers need the raw value to
+    tell the two cases apart.
+    """
+    getter = getattr(component, "get_raw_value", None) or getattr(component, "get_unreferenced_value", None)
+    if getter is None:
+        return getattr(component, attr, None)
+    try:
+        return getter(attr)
+    except Exception:  # noqa: BLE001 - raw access is best-effort; fall back to resolved
+        return getattr(component, attr, None)
+
+
+def _validate_pulse_length(name: str, value: int) -> int:
+    """Check a requested pulse length against the OPX granularity and minimum."""
+    value = int(value)
+    if value < _MIN_PULSE_LENGTH_NS or value % _PULSE_LENGTH_GRANULARITY_NS != 0:
+        raise ValueError(
+            f"{name}={value} is invalid: it must be a multiple of "
+            f"{_PULSE_LENGTH_GRANULARITY_NS} ns and at least {_MIN_PULSE_LENGTH_NS} ns."
+        )
+    return value
+
+
+def _retarget_pulse_length(pulse, target_len_ns: int, log_callable=None):
+    """Set `pulse.length` to `target_len_ns`, preserving its envelope shape.
+
+    Every time-like envelope attribute is scaled by the same factor as the
+    length, so the pulse area — and hence the photon number at fixed
+    amplitude_scale — scales linearly with the duration.
+
+    Returns the ``(original, updated)`` attribute dicts, or ``(None, None)`` when
+    the pulse is already at the target length.
+    """
+    if isinstance(_raw_attr(pulse, "length"), str):
+        raise ValueError(
+            f"The displacement pulse length is a QUAM reference "
+            f"({_raw_attr(pulse, 'length')!r}), so it cannot be retargeted here without "
+            f"breaking that link. Change the length at the referenced location instead, "
+            f"or replace the reference with a literal value in the QUAM state."
+        )
+
+    old_len = int(pulse.length)
+    target_len_ns = int(target_len_ns)
+    if target_len_ns == old_len:
+        return None, None
+
+    ratio = target_len_ns / old_len
+    original = {"length": old_len}
+    updated = {"length": target_len_ns}
+
+    for attr in _PULSE_SHAPE_TIME_ATTRS:
+        val = getattr(pulse, attr, None)
+        if val is None:
+            continue
+        if isinstance(_raw_attr(pulse, attr), str):
+            # A reference already tracks whatever it points at; leave the link alone.
+            if log_callable is not None:
+                log_callable(f"Displacement pulse '{attr}' is a QUAM reference — left untouched.")
+            continue
+        original[attr] = val
+        if attr == "flat_length":
+            # FlatTopGaussianPulse requires (length - flat_length) to be even.
+            new_val = int(round(val * ratio))
+            if (target_len_ns - new_val) % 2 != 0:
+                new_val += 1
+            updated[attr] = new_val
+        else:
+            updated[attr] = float(val) * ratio
+
+    for attr, val in updated.items():
+        setattr(pulse, attr, val)
+
+    return original, updated
+
 
 # %% {Node initialisation}
 description = """
@@ -69,10 +161,19 @@ Parameters:
   - mode_name:       Cavity mode to calibrate ('alice' or 'bob').
   - qubit_pulse:     'selective_x180' (spectrally selective, recommended) or 'x180'.
   - amp_min/max:     Amplitude sweep range (amp_min=0 for half-Gaussian).
+  - displacement_pulse_length_ns:
+                     Desired gate length. Redefines the stored QUAM pulse (length
+                     and all time-like envelope attributes, so the shape is kept)
+                     before the config is generated, and persists it as a state
+                     update. The amplitude stays pinned at the DAC ceiling, so
+                     alpha_max rescales instead — roughly alpha_max ∝ length.
 
 State updates:
   - cavity_mode.cavity_mode_drive.operations["displacement"].amplitude
     (set to base_amp × sigma, so amplitude_scale=1 → 1 photon)
+  - cavity_mode.cavity_mode_drive.operations["displacement"].length (+ sigma /
+    flat_length) when displacement_pulse_length_ns is set
+  - pair.displacement_alpha_max, pair.displacement_k
 """
 
 node = QualibrationNode[Parameters, Quam](
@@ -94,6 +195,106 @@ def custom_param(node: QualibrationNode[Parameters, Quam]):
 
 
 node.machine = Quam.load()
+
+
+# %% {Set_displacement_gate_length}
+@node.run_action(skip_if=node.parameters.load_data_id is not None)
+def set_displacement_gate_length(node: QualibrationNode[Parameters, Quam]):
+    """Retarget the displacement gate length in QUAM before the config is built.
+
+    This runs before `create_qua_program` (and therefore before
+    `machine.generate_config()`), so the waveform is regenerated at the new
+    length and this run really plays the requested gate.  Because the pulse
+    *definition* is changed — rather than a play-time `duration=` override —
+    every downstream node that plays "displacement" through
+    `cavity_mode.displacement()` (which passes no `length`) inherits it, and
+    `update_state` records it as a QUAM state update so it survives the run.
+
+    All time-like envelope attributes are scaled by the same factor as the
+    length, so the pulse keeps its shape: for the DragGaussianPulse used here
+    sigma/length stays constant, which makes the pulse area — and hence the
+    photon number at fixed amplitude_scale — scale linearly with the length.
+    The amplitude is deliberately left alone: `update_state` always parks it at
+    MAX_VOLTAGE / AMP_SCALE_LIMIT, so the length change shows up as a rescaled
+    alpha_max (alpha_max ∝ length) rather than as a rescaled voltage.
+    """
+    target_len = node.parameters.displacement_pulse_length_ns
+    dur_override = node.parameters.displacement_pulse_duration_ns
+
+    if target_len is not None and dur_override is not None:
+        raise ValueError(
+            "displacement_pulse_length_ns and displacement_pulse_duration_ns are "
+            "mutually exclusive. The former redefines the stored pulse (persisted, "
+            "inherited by downstream nodes); the latter is a play-time override that "
+            "is NOT persisted. Setting both would calibrate alpha_max for one "
+            "duration while downstream nodes play another. Keep "
+            "displacement_pulse_duration_ns=None when choosing a gate length."
+        )
+
+    if dur_override is not None and node.parameters.use_adaptive:
+        raise ValueError(
+            "use_adaptive=True escalates the *stored* displacement pulse length, which a "
+            "play-time displacement_pulse_duration_ns override would then mask: the run "
+            "would keep playing the override while the stored pulse grew underneath it. "
+            "Use displacement_pulse_length_ns (persisted) together with use_adaptive, or "
+            "set use_adaptive=False to keep the manual override."
+        )
+
+    if target_len is None:
+        return
+
+    target_len = _validate_pulse_length("displacement_pulse_length_ns", target_len)
+
+    cavity_mode = _get_cavity_mode(node)
+    pulse = cavity_mode.cavity_mode_drive.operations["displacement"]
+    old_len = int(pulse.length)
+
+    if node.parameters.use_adaptive and target_len < old_len:
+        # Under adaptive escalation the parameter is a *starting* length, not an exact
+        # one: the escalation only ever grows the stored pulse, and shrinking it back
+        # here would undo the previous iteration's escalation on every graph loop pass,
+        # so the loop could never converge.
+        node.log(
+            f"use_adaptive=True and the stored displacement gate ({old_len} ns) is already "
+            f"longer than displacement_pulse_length_ns={target_len} ns, which indicates an "
+            f"earlier escalation. Keeping {old_len} ns. Set use_adaptive=False to force "
+            f"the gate down to {target_len} ns."
+        )
+        return
+
+    original, updated = _retarget_pulse_length(pulse, target_len, log_callable=node.log)
+    if original is None:
+        node.log(f"Displacement gate length already {old_len} ns — nothing to retarget.")
+        return
+
+    ratio = target_len / old_len
+
+    # Stashed so update_state can replay the change inside
+    # record_state_updates(), which only sees changes made within its own scope.
+    node.namespace["displacement_length_update"] = {"original": original, "updated": updated}
+
+    # The sweep is specified in photon units and converted to amplitude_scale with
+    # the *stored* alpha_max (see create_qua_program).  That stored value belongs to
+    # the old length, so without this the swept photon span would silently shrink
+    # (shorter gate) or stretch (longer gate) by `ratio`.  Pre-scale it with the
+    # same first-order law the fit is expected to confirm -- alpha_max ∝ length --
+    # purely to aim this run's sweep; update_state reverts it and lets the fitted
+    # value be the one that is recorded.
+    for _pk, _pv in getattr(node.machine, "cavity_transmon_pairs", {}).items():
+        if _pk.endswith(f"_{node.parameters.mode_name}") and getattr(_pv, "displacement_alpha_max", None) is not None:
+            node.namespace["displacement_alpha_max_prescale"] = {
+                "pair": _pv,
+                "original": float(_pv.displacement_alpha_max),
+            }
+            _pv.displacement_alpha_max = float(_pv.displacement_alpha_max) * ratio
+            break
+
+    scaled = ", ".join(f"{k}: {original[k]} -> {updated[k]}" for k in updated if k != "length")
+    node.log(
+        f"Displacement gate length: {old_len} ns -> {target_len} ns (x{ratio:.4f})"
+        + (f"; envelope rescaled ({scaled})" if scaled else "")
+        + f". At fixed amplitude this rescales alpha_max by ~x{ratio:.4f}."
+    )
 
 
 # %% {Create_QUA_program}
@@ -131,9 +332,11 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
     # current alpha_max so the sweep always covers the same physical range on re-runs.
     # On first run alpha_max defaults to 1.0 (amplitude_scale == photon number).
     current_alpha_max = 1.0
+    alpha_max_calibrated = False
     for _pk, _pv in pairs.items():
         if _pk.endswith(f"_{mode_name}") and getattr(_pv, "displacement_alpha_max", None) is not None:
             current_alpha_max = float(_pv.displacement_alpha_max)
+            alpha_max_calibrated = True
             break
     node.namespace["current_alpha_max"] = current_alpha_max
 
@@ -142,6 +345,30 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
         node.parameters.amp_max / current_alpha_max,
         node.parameters.amp_points,
     )
+
+    # Fail loudly rather than letting QUA clip or reject the sweep: amplitude_scale
+    # must stay below 2, and the conversion above depends on a calibration that may
+    # not exist yet.  Without this the mistake surfaces as an opaque QUA error.
+    max_abs_scale = float(np.max(np.abs(amp_array)))
+    if max_abs_scale > _AMP_SCALE_LIMIT:
+        if alpha_max_calibrated:
+            hint = (
+                f"displacement_alpha_max={current_alpha_max:g} photons, so keep "
+                f"|amp_min|/|amp_max| at or below "
+                f"{_AMP_SCALE_LIMIT * current_alpha_max:g} photons."
+            )
+        else:
+            hint = (
+                "displacement_alpha_max is not calibrated yet, so the node falls back to "
+                "1.0 and amp_min/amp_max act as raw amplitude_scale rather than photons. "
+                f"On a first run keep them within +/-{_AMP_SCALE_LIMIT}, then re-run with "
+                "the photon-unit range you actually want."
+            )
+        raise ValueError(
+            f"The requested sweep needs amplitude_scale up to {max_abs_scale:.3f}, beyond the "
+            f"safe limit of {_AMP_SCALE_LIMIT} (QUA requires |amplitude_scale| < 2). " + hint
+        )
+
     node.namespace["amp_array"] = amp_array
 
     node.namespace["sweep_axes"] = {
@@ -422,19 +649,50 @@ def update_state(node: QualibrationNode[Parameters, Quam]):
     """Calibrate alpha_max from the fitted sigma, or -- when use_adaptive is True
     and the swept range didn't capture target_n_sigma * sigma -- escalate the
     displacement amplitude (gain-locked) or, once amplitude headroom is
-    exhausted, the pulse duration, and force a graph-level retry.
+    exhausted, the stored gate length, and force a graph-level retry.
+
+    Both escalation legs write QUAM rather than node parameters, so they survive a
+    graph loop iteration: the orchestrator re-dumps the graph's own parameter object
+    each pass and node.run() lets it overwrite the node's, which discards any
+    mutation of node.parameters.
+
+    Also records the gate length chosen via displacement_pulse_length_ns, which
+    had to be applied to QUAM earlier (before the config was generated) and so
+    needs replaying inside record_state_updates() to be persisted.
     """
     from calibration_utils.error_codes import DisplacementVacuumErrorCode, DisplacementVacuumCorrectiveAction
 
     cavity_mode = node.namespace["cavity_mode"]
     base_amp = float(cavity_mode.cavity_mode_drive.operations["displacement"].amplitude)
 
-    MAX_VOLTAGE = 0.5      # OPX+ DAC ceiling [V]
-    AMP_SCALE_LIMIT = 1.9  # firmware headroom (max safe amplitude_scale < 2.0)
-    _MIN_PULSE_LENGTH_NS = 16
+    MAX_VOLTAGE = _MAX_VOLTAGE          # OPX+ DAC ceiling [V]
+    AMP_SCALE_LIMIT = _AMP_SCALE_LIMIT  # firmware headroom (max safe amplitude_scale < 2.0)
     target_n_sigma = node.parameters.target_n_sigma
 
+    # The gate-length retarget had to happen before the program was built, which
+    # is outside the diff window of record_state_updates() (it snapshots the
+    # machine on entry and compares on exit).  Roll it back here and replay it
+    # inside the context so it is recorded, and hence persisted, like every other
+    # state update.
+    length_update = node.namespace.get("displacement_length_update")
+    if length_update is not None:
+        _pulse = cavity_mode.cavity_mode_drive.operations["displacement"]
+        for attr, val in length_update["original"].items():
+            setattr(_pulse, attr, val)
+
+    # The alpha_max pre-scale was only an aiming aid for this run's sweep: drop it
+    # so the recorded update reads old (stored) -> new (fitted), and so a failed
+    # fit leaves the stored value untouched rather than persisting an estimate.
+    _prescale = node.namespace.get("displacement_alpha_max_prescale")
+    if _prescale is not None:
+        _prescale["pair"].displacement_alpha_max = _prescale["original"]
+
     with node.record_state_updates():
+        if length_update is not None:
+            _pulse = cavity_mode.cavity_mode_drive.operations["displacement"]
+            for attr, val in length_update["updated"].items():
+                setattr(_pulse, attr, val)
+
         for qubit in node.namespace["qubits"]:
             res = node.results["fit_results"].get(qubit.name)
             if res is None:
@@ -506,21 +764,34 @@ def update_state(node: QualibrationNode[Parameters, Quam]):
                         escalated_amplitude = False
 
                 if not escalated_amplitude:
-                    # Stage 2: amplitude headroom exhausted -- escalate duration instead.
-                    current_len_ns = node.parameters.displacement_pulse_duration_ns or float(
-                        cavity_mode.cavity_mode_drive.operations["displacement"].length
-                    )
+                    # Stage 2: amplitude headroom exhausted -- lengthen the gate.
+                    #
+                    # This writes the *stored* QUAM pulse rather than a node parameter,
+                    # for two reasons.  (1) Persistence across a graph loop: the
+                    # orchestrator re-dumps the graph's own parameter object on every
+                    # iteration and node.run() lets those values overwrite the node's,
+                    # so a mutated node.parameters is discarded -- whereas a QUAM change
+                    # is saved to the state and picked up by the next iteration's
+                    # Quam.load().  (2) Coherence: a play-time duration override would
+                    # calibrate alpha_max for a length that downstream nodes never play.
+                    pulse = cavity_mode.cavity_mode_drive.operations["displacement"]
+                    current_len_ns = float(pulse.length)
                     growth_factor = max(target_n_sigma / max(res["coverage_ratio"], 1e-6), 1.0)
                     # Pulse area (and thus photon number for fixed amplitude_scale) grows
-                    # linearly with duration for the flat-top displacement pulse, the
-                    # cavity-displacement analogue of the rotation-angle argument used
-                    # for duration escalation in 04b_power_rabi.py.
+                    # linearly with duration, both for a flat-top pulse and for a Gaussian
+                    # whose sigma is scaled with its length (as _retarget_pulse_length
+                    # does) -- the cavity-displacement analogue of the rotation-angle
+                    # argument used for duration escalation in 04b_power_rabi.py.
                     new_len_ns = int(round(current_len_ns * growth_factor / 4) * 4)
                     new_len_ns = max(new_len_ns, _MIN_PULSE_LENGTH_NS)
-                    node.parameters.displacement_pulse_duration_ns = new_len_ns
+                    _retarget_pulse_length(pulse, new_len_ns, log_callable=node.log)
+                    # Keep the parameter in step when the user chose the length, so the
+                    # next run's retarget is a no-op instead of undoing the escalation.
+                    if node.parameters.displacement_pulse_length_ns is not None:
+                        node.parameters.displacement_pulse_length_ns = new_len_ns
                     node.log(
                         f"[Adaptive] {qubit.name}: INSUFFICIENT_RANGE_COVERAGE, amplitude headroom "
-                        f"exhausted. Increasing displacement pulse duration: "
+                        f"exhausted. Increasing the stored displacement gate length: "
                         f"{current_len_ns:.0f} ns -> {new_len_ns} ns."
                     )
                     res["corrective_action"] = int(DisplacementVacuumCorrectiveAction.INCREASE_DURATION)
@@ -546,20 +817,51 @@ def update_state(node: QualibrationNode[Parameters, Quam]):
                     pairs[pair_key].displacement_k = float(k_fit)
 
             if node.parameters.use_adaptive:
-                # Reset the duration override now that escalation has converged,
-                # so a future re-run of this node starts fresh.
-                node.parameters.displacement_pulse_duration_ns = None
+                # Nothing to reset: escalation now grows the stored QUAM pulse, and the
+                # length that finally worked is the one alpha_max was just calibrated for.
                 res["corrective_action"] = int(DisplacementVacuumCorrectiveAction.NONE)
 
+            gate_len_ns = int(cavity_mode.cavity_mode_drive.operations["displacement"].length)
             node.log(
                 f"Displacement calibration: sigma={sigma:.4f}, alpha_max={alpha_max:.3f}, "
-                f"stored amplitude={cal_amplitude:.6f} V  "
+                f"stored amplitude={cal_amplitude:.6f} V, gate length={gate_len_ns} ns  "
                 f"(amplitude_scale=1 -> {alpha_max:.2f} photons, "
                 f"max safe alpha={alpha_max * AMP_SCALE_LIMIT:.2f}, "
                 f"coverage={res['coverage_ratio']:.2f}σ)"
             )
 
             break  # one cavity mode shared across all qubits in this run
+
+
+# %% {Revert_gate_length_on_simulation}
+@node.run_action(skip_if=not node.parameters.simulate)
+def revert_simulated_gate_length(node: QualibrationNode[Parameters, Quam]):
+    """Undo the gate-length retarget on a simulate-only run.
+
+    A simulated run produces no fit, so `update_state` is skipped and nothing
+    recalibrates alpha_max for the new length — but `save_results` still writes
+    node.machine to the active QUAM state.  Persisting a new gate length next to
+    a stale alpha_max would silently rescale every downstream displacement, so
+    roll it back here.  The simulated program itself already used the requested
+    length, which is the point of the dry run.
+    """
+    length_update = node.namespace.get("displacement_length_update")
+    if length_update is None:
+        return
+
+    pulse = _get_cavity_mode(node).cavity_mode_drive.operations["displacement"]
+    for attr, val in length_update["original"].items():
+        setattr(pulse, attr, val)
+
+    prescale = node.namespace.get("displacement_alpha_max_prescale")
+    if prescale is not None:
+        prescale["pair"].displacement_alpha_max = prescale["original"]
+
+    node.log(
+        f"Simulation run: reverted the stored displacement pulse to "
+        f"{length_update['original']['length']} ns so QUAM is not left with an "
+        f"uncalibrated gate length. Re-run with simulate=False to calibrate and keep it."
+    )
 
 
 # %% {Save_results}

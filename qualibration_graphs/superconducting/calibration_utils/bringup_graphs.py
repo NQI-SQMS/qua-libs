@@ -922,11 +922,14 @@ def build_cavity_bringup(
     The caller is responsible for adding the returned subgraph to the outer
     graph and connecting it.
 
-    Reads ``cavity_mode_name`` and ``max_displacement_vacuum_iterations``
-    from ``graph.parameters``; all other node parameters are hardcoded.
+    Reads ``cavity_mode_name``, ``max_displacement_vacuum_iterations`` and the
+    optional ``displacement_pulse_length_ns`` from ``graph.parameters``; all other
+    node parameters are hardcoded.  ``displacement_pulse_length_ns`` is read with
+    ``getattr`` so outer parameter classes that predate it keep working.
     """
     p = graph.parameters
     mode = p.cavity_mode_name
+    displacement_pulse_length_ns = getattr(p, "displacement_pulse_length_ns", None)
 
     with QualibrationGraph.build(
         "cavity_bringup",
@@ -952,6 +955,7 @@ def build_cavity_bringup(
         displ = library.nodes["02_displacement_calibration_vacuum"].copy(
             name="displacement_calibration",
             mode_name=mode,
+            displacement_pulse_length_ns=displacement_pulse_length_ns,
             amp_min=-4.0,
             amp_max=4.0,
             amp_points=61,

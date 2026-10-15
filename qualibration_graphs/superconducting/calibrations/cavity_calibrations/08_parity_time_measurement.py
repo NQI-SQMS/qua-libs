@@ -63,7 +63,7 @@ Prerequisites: calibrated f0g1 sideband (nodes 26, 26b, 26e, 26f) and EF_x180.
 State updates
 -------------
   - cavity_transmon_pairs["{qubit}_{mode}"].parity_time   [seconds]  (always)
-  - cavity_transmon_pairs["{qubit}_{mode}"].chi           [Hz]       (only if currently None)
+  - cavity_transmon_pairs["{qubit}_{mode}"].chi           [Hz]       (always)
     chi = -chi_eff_hz  (full per-photon shift, negative for typical transmon-cavity)
 """
 
@@ -290,10 +290,19 @@ def analyse_data(node: QualibrationNode[Parameters, Quam]):
         node.results["ds_raw_minus"] = ds_minus
         # Add parity variables to the plus dataset for the fit
         signal_prefix = "state" if use_sd else "I"
-        for i in range(len(list(qubits))):
-            var = f"{signal_prefix}{i + 1}"
-            if var in ds_plus.data_vars and var in ds_minus.data_vars:
-                ds_plus[f"parity{i + 1}"] = ds_plus[var] - ds_minus[var]
+        qubit_list = list(qubits)
+        for i in range(len(qubit_list)):
+            suffixed = f"{signal_prefix}{i + 1}"
+            if suffixed in ds_plus.data_vars and suffixed in ds_minus.data_vars:
+                ds_plus[f"parity{i + 1}"] = ds_plus[suffixed] - ds_minus[suffixed]
+            elif signal_prefix in ds_plus.data_vars and signal_prefix in ds_minus.data_vars:
+                da_plus = ds_plus[signal_prefix]
+                da_minus = ds_minus[signal_prefix]
+                if "qubit" in da_plus.dims:
+                    da_plus = da_plus.sel(qubit=qubit_list[i].name)
+                if "qubit" in da_minus.dims:
+                    da_minus = da_minus.sel(qubit=qubit_list[i].name)
+                ds_plus[f"parity{i + 1}"] = da_plus - da_minus
         node.results["ds_raw"] = ds_plus
 
     node.results["ds_fit"], fit_results = fit_raw_data(node.results["ds_raw"], node)
@@ -342,12 +351,8 @@ def update_state(node: QualibrationNode[Parameters, Quam]):
                 pairs[pair_key].parity_time = float(res.parity_time_s)
                 if not np.isnan(res.contrast):
                     pairs[pair_key].parity_contrast = float(res.contrast)
-                # Only write chi if not yet calibrated by another node (e.g. chi_ramsey_stark)
-                if pairs[pair_key].chi is None:
-                    pairs[pair_key].chi = -float(res.chi_eff_hz)
-                    node.log(f"  chi written: {-res.chi_eff_hz / 1e3:.2f} kHz")
-                else:
-                    node.log(f"  chi kept: {pairs[pair_key].chi / 1e3:.2f} kHz (not overwritten)")
+                pairs[pair_key].chi = -float(res.chi_eff_hz)
+                node.log(f"  chi written: {-res.chi_eff_hz / 1e3:.2f} kHz")
                 contrast_str = f"{res.contrast:.4f}" if not np.isnan(res.contrast) else "n/a"
                 node.log(
                     f"Updated {pair_key}.parity_time = {res.parity_time_s * 1e9:.0f} ns  |  "

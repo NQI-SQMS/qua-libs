@@ -1,5 +1,6 @@
 # %% {Imports}
 import logging
+import time
 from pathlib import Path
 
 import matplotlib.pyplot as plt
@@ -9,7 +10,7 @@ from qm.qua import *
 from qm.qua.lib import Cast
 
 from qualang_tools.multi_user import qm_session
-from qualang_tools.results import fetching_tool, progress_counter
+from qualang_tools.results import progress_counter
 
 from qualibrate import QualibrationNode
 from calibration_utils.shared import (
@@ -23,6 +24,8 @@ from calibration_utils.wigner_tomography_2d import (
     resolve_parity_time_ns,
     reconstruct_state,
     compute_fidelity,
+    post_selected_average,
+    rescale_parity_by_contrast,
     plot_wigner_disps,
     plot_wigner_result,
     plot_density_matrix,
@@ -57,8 +60,20 @@ Sequence (repeated for polarity = +1 and −1):
     5. Qubit readout (state discrimination).
 
 Analysis:
-  parity[k] = P_e(polarity=−1)[k] − P_e(polarity=+1)[k]
+  parity[k] = P_e(polarity=+1)[k] − P_e(polarity=−1)[k]
   ρ = reconstruct_state(probe_disps, parity, N_ph)  [lstsq + PSD projection]
+
+Error mitigation (arXiv:2503.10623, Sec. S8 A / VI):
+  - use_contrast_rescaling (default True): divide parity by
+    cavity_transmon_pairs[...].parity_contrast (calibrated by node
+    08_parity_time_measurement) to compensate for ancilla decoherence and
+    finite parity-measurement bandwidth.
+  - use_post_selection (default False, opt-in): herald the ancilla in |g>
+    right after Fock-state preparation and discard shots where it leaked to
+    |e>/|f>. Adds one extra measurement + depletion wait per shot.
+  Raw per-shot state (and herald, when enabled) arrays are always saved in
+  ds_raw alongside the corrected parity, so either correction can be
+  redone/undone in post-processing without re-running hardware.
 
 Probe displacements are loaded from probe_displacements_path when available,
 otherwise optimised (L-BFGS-B) and cached. Set probe_displacements_path to the
@@ -66,6 +81,7 @@ path printed in the node log after the first run to skip re-optimisation.
 
 Prerequisites:
   - Node 28: parity_time_ns (or chi_hz in QuAM)
+  - Node 08: parity_contrast in CavityTransmonPair (for use_contrast_rescaling)
   - Node 30: displacement_alpha_max in CavityTransmonPair
   - Sideband prep: nodes 26–26h (fNgN1_* chain, sideband_drive in QuAM)
   - SNAP prep: selective_x180 operation on qubit.xy; snap_displacement_photons
@@ -130,6 +146,7 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
 
     pair, _, sb_drive, cavity_mode = _get_pair_components(node)
     node.namespace["cavity_mode"] = cavity_mode
+    node.namespace["pair"] = pair
 
     chi_hz = float(pair.chi) if getattr(pair, "chi", None) is not None else 0.0
 
@@ -161,12 +178,24 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
     prep_method = node.parameters.fock_prep_method
     n_fock = node.parameters.target_fock_level
     protocol = node.parameters.fock_prep_protocol if prep_method == "sideband" else "sfo"
+    use_per_step_pc = node.parameters.use_per_step_parity_correction and prep_method == "sideband"
+    if node.parameters.use_per_step_parity_correction and protocol in ("sfp", "sfp_pf"):
+        raise ValueError(
+            f"use_per_step_parity_correction=True is incompatible with "
+            f"fock_prep_protocol='{protocol}' (both are per-step/whole-chain "
+            f"correction strategies) — set fock_prep_protocol='sfo' to use "
+            f"per-step parity correction on its own."
+        )
     ff_repeat = node.parameters.sfp_ff_repeat
     sfp_max_retries = node.parameters.sfp_max_retries
     pf_max_retries = node.parameters.pf_max_retries
     # Parity expected after the parity Ramsey for the target Fock level
     expected_parity = "odd" if (n_fock % 2 == 1) else "even"
     ge_readout_threshold = float(qubit.resonator.operations["readout"].threshold)
+    readout_pulse_name = node.parameters.readout_pulse_name
+    use_post_selection = node.parameters.use_post_selection
+    herald_discrimination = node.parameters.herald_discrimination
+    herald_threshold = float(qubit.resonator.operations[readout_pulse_name].threshold)
 
     # D-SNAP pre-computation (Python time)
     displacement_scales = None
@@ -253,11 +282,22 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
             state_st = declare_stream()
             n_st = declare_stream()
 
+            # Post-selection herald (optional): verify ancilla in |g> after
+            # Fock-state preparation, before the probe displacement.
+            if use_post_selection:
+                herald_state = declare(int)
+                herald_st = declare_stream()
+
             # Extra variables for SFP+PF parity filter loop
             if protocol == "sfp_pf":
                 pf_accepted = declare(bool)
                 retry_count = declare(int)
                 I_pf = declare(fixed)
+
+            # Extra variable/stream for per-step parity correction
+            if use_per_step_pc:
+                n_corrections = declare(int)
+                n_corr_st = declare_stream()
 
             node.machine.initialize_qpu(target=qubit)
 
@@ -299,13 +339,19 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
                         align()
 
                         if prep_method == "sideband":
+                            if use_per_step_pc:
+                                assign(n_corrections, 0)
                             if n_fock > 0:
-                                if protocol == "sfp":
+                                if use_per_step_pc:
+                                    pair.fock_prep_qua_pc(n_fock, qubit, n_corrections=n_corrections)
+                                elif protocol == "sfp":
                                     pair.fock_prep_qua_sfp(n_fock, qubit, ff_repeat, sfp_max_retries)
                                 else:  # sfo
                                     pair.fock_prep_qua(n_fock, qubit)
                             align()
                             qubit.xy.update_frequency(pair.ge_if_at_fock(qubit, 0))
+                            if use_per_step_pc:
+                                save(n_corrections, n_corr_st)
 
                         else:  # snap_displacement
                             for k in range(n_fock):
@@ -316,6 +362,25 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
                             cavity_mode.displacement(amplitude=displacement_scales[n_fock])
                             align()
                             qubit.xy.update_frequency(pair.ge_if_at_fock(qubit, 0))
+
+                    # ----------------------------------------------------------------
+                    # Optional post-selection herald: verify the ancilla is still in
+                    # |g> after Fock-state preparation (all prep protocols), before
+                    # the probe displacement. Discards shots where sideband/SNAP
+                    # operations leaked population to |e>/|f> (arXiv:2503.10623, Sec. VI).
+                    # ----------------------------------------------------------------
+                    if use_post_selection:
+                        align()
+                        if herald_discrimination == "gef":
+                            qubit.readout_state_gef(herald_state)
+                        else:
+                            qubit.readout_state(
+                                herald_state,
+                                threshold=herald_threshold,
+                                pulse_name=readout_pulse_name,
+                            )
+                        save(herald_state, herald_st)
+                        align()
 
                     # 3. Probe displacement D(−β_k)
                     align(cav_drive_name, qubit.xy.name)
@@ -331,11 +396,22 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
                     # 5. Readout
                     align()
                     _thresh = (displaced_threshold if displaced_threshold is not None else None) if node.parameters.use_state_discrimination else 0
-                    qubit.readout_state(state, I=I, Q=Q, state_st=state_st, threshold=_thresh)
+                    qubit.readout_state(
+                        state, I=I, Q=Q, state_st=state_st, threshold=_thresh,
+                        pulse_name=readout_pulse_name,
+                    )
 
             with stream_processing():
                 n_st.save("n")
                 state_st.buffer(N_probe).average().save("state")
+                # Per-shot raw data (always saved, regardless of use_post_selection)
+                # so post-selection / contrast rescaling can be redone in post-
+                # processing without re-running hardware.
+                state_st.buffer(N_probe).save_all("state_raw")
+                if use_post_selection:
+                    herald_st.buffer(N_probe).save_all("herald_raw")
+                if use_per_step_pc:
+                    n_corr_st.buffer(N_probe).save_all("n_corrections_raw")
 
         return prog
 
@@ -343,7 +419,10 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
     node.namespace["qua_program_minus"] = _build_program(polarity=-1)
     node.log(
         f"QUA programs built — N_probe={N_probe}, parity_time={parity_time_ns} ns, "
-        f"prep='{prep_method}', protocol='{protocol}', Fock |{n_fock}⟩"
+        f"prep='{prep_method}', protocol='{protocol}', Fock |{n_fock}⟩, "
+        f"readout_pulse='{readout_pulse_name}', "
+        f"post_selection={'on (' + herald_discrimination + ')' if use_post_selection else 'off'}, "
+        f"per_step_parity_correction={'on' if use_per_step_pc else 'off'}"
     )
 
 
@@ -365,30 +444,72 @@ def simulate_qua_program(node: QualibrationNode[Parameters, Quam]):
     skip_if=node.parameters.load_data_id is not None or node.parameters.simulate
 )
 def execute_qua_programs(node: QualibrationNode[Parameters, Quam]):
-    """Run both polarity programs and store raw excitation probabilities."""
+    """Run both polarity programs and store raw + shot-averaged excitation data."""
     qmm = node.machine.connect()
     config = node.machine.generate_config()
     n_avg = node.parameters.num_shots
+    use_post_selection = node.parameters.use_post_selection
+    use_per_step_pc = (
+        node.parameters.use_per_step_parity_correction
+        and node.parameters.fock_prep_method == "sideband"
+    )
 
-    def _run_polarity(prog, label: str) -> np.ndarray:
+    data_list = ["n", "state", "state_raw"]
+    save_all_streams = {"state_raw"}
+    if use_post_selection:
+        data_list.append("herald_raw")
+        save_all_streams.add("herald_raw")
+    if use_per_step_pc:
+        data_list.append("n_corrections_raw")
+        save_all_streams.add("n_corrections_raw")
+
+    def _unwrap_save_all(data):
+        """save_all (2-D) streams can come back as a structured dtype with a
+        'value' field (same quirk documented in 08d_readout_length_optimization.py);
+        unwrap it to a plain array."""
+        if data is not None and getattr(data, "dtype", None) is not None and data.dtype.names and "value" in data.dtype.names:
+            data = data["value"]
+        return data
+
+    def _run_polarity(prog, label: str) -> dict:
         node.log(f"Executing Wigner program (polarity {label}) …")
         with qm_session(qmm, config, timeout=node.parameters.timeout) as qm:
             job = qm.execute(prog)
-            results_obj = fetching_tool(job, data_list=["n", "state"], mode="live")
-            n_curr = 0
-            state_arr = np.zeros(node.namespace["N_probe"])
-            while results_obj.is_processing():
-                n_curr, state_arr = results_obj.fetch_all()
-                progress_counter(n_curr, n_avg, start_time=results_obj.get_start_time())
-            n_curr, state_arr = results_obj.fetch_all()
+            # save_all (2-D) streams like "state_raw"/"herald_raw" grow every shot;
+            # re-fetching the full data_list on every progress tick (as fetching_tool
+            # would) re-transfers an increasingly large array each time -- an
+            # O(n_avg^2) data-transfer pattern that can overwhelm the QOP results
+            # service on long runs. Poll "n" directly instead (same pattern as
+            # 08d_readout_length_optimization.py), and fetch everything else once.
+            result_handles = job.result_handles
+            n_handle = result_handles.get("n")
+            t_start = time.time()
+            while result_handles.is_processing():
+                n_fetched = n_handle.fetch_all()
+                count = int(np.atleast_1d(n_fetched)[-1]) if n_fetched is not None else 0
+                progress_counter(count, n_avg, start_time=t_start)
+                time.sleep(0.1)
+            result_handles.wait_for_all_values()
             node.log(job.execution_report())
-        return np.asarray(state_arr)
+            result = {}
+            for name in data_list:
+                raw = result_handles.get(name).fetch_all()
+                result[name] = _unwrap_save_all(raw) if name in save_all_streams else raw
+        return result
 
-    state_plus = _run_polarity(node.namespace["qua_program_plus"], "+1")
-    state_minus = _run_polarity(node.namespace["qua_program_minus"], "-1")
+    result_plus = _run_polarity(node.namespace["qua_program_plus"], "+1")
+    result_minus = _run_polarity(node.namespace["qua_program_minus"], "-1")
 
-    node.results["state_plus"] = state_plus.tolist()
-    node.results["state_minus"] = state_minus.tolist()
+    node.results["state_plus"] = np.asarray(result_plus["state"]).tolist()
+    node.results["state_minus"] = np.asarray(result_minus["state"]).tolist()
+    node.results["state_plus_raw"] = np.asarray(result_plus["state_raw"]).tolist()
+    node.results["state_minus_raw"] = np.asarray(result_minus["state_raw"]).tolist()
+    if use_post_selection:
+        node.results["herald_plus_raw"] = np.asarray(result_plus["herald_raw"]).tolist()
+        node.results["herald_minus_raw"] = np.asarray(result_minus["herald_raw"]).tolist()
+    if use_per_step_pc:
+        node.results["n_corrections_plus_raw"] = np.asarray(result_plus["n_corrections_raw"]).tolist()
+        node.results["n_corrections_minus_raw"] = np.asarray(result_minus["n_corrections_raw"]).tolist()
 
 
 # %% {Load historical data}
@@ -397,6 +518,13 @@ def load_data(node: QualibrationNode[Parameters, Quam]):
     load_data_id = node.parameters.load_data_id
     node.load_from_id(load_data_id)
     node.parameters.load_data_id = load_data_id
+
+    # Restore the pair object so contrast rescaling can still resolve
+    # pair.parity_contrast when re-analysing historical data.
+    try:
+        node.namespace["pair"] = _get_pair_components(node)[0]
+    except KeyError:
+        node.log(f"WARNING: could not resolve cavity_transmon_pair for mode '{node.parameters.mode_name}'.")
 
     # Prefer the self-contained dataset (has probe displacements embedded)
     ds = node.results.get("ds_raw")
@@ -427,6 +555,29 @@ def analyse_data(node: QualibrationNode[Parameters, Quam]):
     state_plus = np.asarray(node.results["state_plus"])
     state_minus = np.asarray(node.results["state_minus"])
 
+    # ------------------------------------------------------------------
+    # Post-selection (opt-in): recompute the shot average from per-shot raw
+    # data, keeping only shots where the herald found the ancilla in |g>.
+    # When disabled, state_plus/state_minus stay exactly the device-averaged
+    # arrays above (bit-identical to the pre-post-selection behaviour).
+    # ------------------------------------------------------------------
+    accepted_fraction = 1.0
+    if node.parameters.use_post_selection:
+        state_plus_raw = np.asarray(node.results["state_plus_raw"])
+        state_minus_raw = np.asarray(node.results["state_minus_raw"])
+        herald_plus_raw = np.asarray(node.results["herald_plus_raw"])
+        herald_minus_raw = np.asarray(node.results["herald_minus_raw"])
+        accept_plus = herald_plus_raw == 0
+        accept_minus = herald_minus_raw == 0
+
+        state_plus, frac_plus = post_selected_average(state_plus_raw, accept_plus)
+        state_minus, frac_minus = post_selected_average(state_minus_raw, accept_minus)
+        accepted_fraction = float(np.mean([frac_plus, frac_minus]))
+        node.log(
+            f"Post-selection: accepted {accepted_fraction * 100:.1f}% of shots "
+            f"(polarity +1: {frac_plus * 100:.1f}%, polarity -1: {frac_minus * 100:.1f}%)"
+        )
+
     if node.parameters.use_confusion_matrix_correction:
         qubit = node.namespace.get("qubit")
         if qubit is not None:
@@ -438,7 +589,37 @@ def analyse_data(node: QualibrationNode[Parameters, Quam]):
                     p_corr = (cm_inv @ p.T).T
                     arr[:] = p_corr[..., 1]
 
-    parity = state_plus - state_minus
+    parity_raw = state_plus - state_minus
+
+    # ------------------------------------------------------------------
+    # Contrast rescaling: divide by cavity_transmon_pairs[...].parity_contrast
+    # (calibrated by node 08_parity_time_measurement at the same parity_time_ns)
+    # to compensate for ancilla decoherence / finite parity-measurement
+    # bandwidth (arXiv:2503.10623, Sec. S8 A).
+    # ------------------------------------------------------------------
+    pair = node.namespace.get("pair")
+    contrast = None
+    if node.parameters.use_contrast_rescaling and pair is not None:
+        contrast = getattr(pair, "parity_contrast", None)
+    parity, contrast_used = rescale_parity_by_contrast(parity_raw, contrast)
+    if node.parameters.use_contrast_rescaling and contrast_used == 1.0:
+        node.log(
+            "WARNING: use_contrast_rescaling=True but pair.parity_contrast is "
+            "unset/invalid — skipping rescaling (contrast=1.0). Run "
+            "08_parity_time_measurement to calibrate it for the current parity_time_ns."
+        )
+
+    use_per_step_pc = (
+        node.parameters.use_per_step_parity_correction
+        and node.parameters.fock_prep_method == "sideband"
+    )
+    mean_corrections_per_shot = None
+    if use_per_step_pc:
+        n_corr_plus = np.asarray(node.results["n_corrections_plus_raw"])
+        n_corr_minus = np.asarray(node.results["n_corrections_minus_raw"])
+        mean_corrections_per_shot = float(np.mean(np.concatenate([n_corr_plus, n_corr_minus])))
+        node.results["mean_corrections_per_shot"] = mean_corrections_per_shot
+
     N_ph = node.parameters.n_fock_cutoff
     probe_disps = node.namespace["probe_disps"]
 
@@ -447,22 +628,55 @@ def analyse_data(node: QualibrationNode[Parameters, Quam]):
     node.results["rho_real"] = np.real(rho).tolist()
     node.results["rho_imag"] = np.imag(rho).tolist()
     node.results["parity"] = parity.tolist()
+    node.results["parity_raw"] = parity_raw.tolist()
+    node.results["contrast_used"] = contrast_used
+    node.results["accepted_fraction"] = accepted_fraction
     node.results["parity_time_ns"] = node.namespace.get("parity_time_ns")
     node.results["n_fock_cutoff"] = N_ph
     node.results["target_fock_level"] = node.parameters.target_fock_level
 
-    # Save raw dataset (self-contained: embeds probe displacements so the
-    # experiment can be re-analysed / re-plotted without the .npz file)
+    # Save raw dataset (self-contained: embeds probe displacements, per-shot
+    # raw data, and every correction applied, so the experiment can be
+    # re-analysed / re-plotted — including redoing/undoing post-selection or
+    # contrast rescaling — without the .npz file or re-running hardware)
     node.results["ds_raw"] = build_raw_dataset(
         probe_disps,
         state_plus,
         state_minus,
         parity,
+        parity_raw=parity_raw,
+        state_plus_raw=(
+            np.asarray(node.results["state_plus_raw"])
+            if "state_plus_raw" in node.results else None
+        ),
+        state_minus_raw=(
+            np.asarray(node.results["state_minus_raw"])
+            if "state_minus_raw" in node.results else None
+        ),
+        herald_plus_raw=(
+            np.asarray(node.results["herald_plus_raw"])
+            if node.parameters.use_post_selection else None
+        ),
+        herald_minus_raw=(
+            np.asarray(node.results["herald_minus_raw"])
+            if node.parameters.use_post_selection else None
+        ),
+        n_corrections_plus_raw=(
+            np.asarray(node.results["n_corrections_plus_raw"])
+            if use_per_step_pc else None
+        ),
+        n_corrections_minus_raw=(
+            np.asarray(node.results["n_corrections_minus_raw"])
+            if use_per_step_pc else None
+        ),
         n_fock_cutoff=N_ph,
         target_fock_level=node.parameters.target_fock_level,
         parity_time_ns=node.namespace.get("parity_time_ns"),
         mode_name=node.parameters.mode_name,
         kappa=node.namespace.get("kappa", float("nan")),
+        contrast_used=contrast_used,
+        n_accepted_fraction=accepted_fraction,
+        **({"mean_corrections_per_shot": mean_corrections_per_shot} if mean_corrections_per_shot is not None else {}),
     )
 
     target_fock = node.parameters.target_fock_level
@@ -476,6 +690,7 @@ def analyse_data(node: QualibrationNode[Parameters, Quam]):
         f"Reconstruction done  (N_ph={N_ph}, "
         f"Tr[ρ]={float(np.trace(rho).real):.4f}, "
         f"F|{target_fock}⟩={fidelity*100:.2f}%, "
+        f"contrast_used={contrast_used:.4f}, accepted_fraction={accepted_fraction*100:.1f}%, "
         f"P(n=0..{N_ph-1})={np.round(pn, 3).tolist()})"
     )
     node.outcomes = {"reconstruction": "successful"}
@@ -503,10 +718,21 @@ def plot_data(node: QualibrationNode[Parameters, Quam]):
     _prep_label = node.parameters.fock_prep_method
     if node.parameters.fock_prep_method == "sideband":
         _prep_label = f"{node.parameters.fock_prep_method}/{node.parameters.fock_prep_protocol}"
+        if node.parameters.use_per_step_parity_correction:
+            _prep_label += "+pc"
     title_str = (
         f"mode={node.parameters.mode_name}, "
         f"|{node.parameters.target_fock_level}⟩ via {_prep_label}"
     )
+    contrast_used = node.results.get("contrast_used")
+    accepted_fraction = node.results.get("accepted_fraction")
+    mean_corrections_per_shot = node.results.get("mean_corrections_per_shot")
+    if contrast_used is not None:
+        title_str += f", contrast={contrast_used:.3f}"
+    if node.parameters.use_post_selection and accepted_fraction is not None:
+        title_str += f", accepted={accepted_fraction * 100:.0f}%"
+    if mean_corrections_per_shot is not None:
+        title_str += f", corrections/shot={mean_corrections_per_shot:.2f}"
 
     fig_disps = plot_wigner_disps(probe_disps, kappa, N_ph, N_exp, title=title_str)
     fig_result = plot_wigner_result(

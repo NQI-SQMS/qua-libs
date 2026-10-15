@@ -123,7 +123,7 @@ def plot_wigner_result(
     rho          : (N_ph, N_ph) reconstructed density matrix
     disps        : (N_exp,) complex probe displacements (photon units)
     kappa        : tomography matrix condition number
-    parity       : (N_exp,) raw parity measurements W_exp = P_- − P_+ (optional)
+    parity       : (N_exp,) raw parity measurements W_exp = P_+ − P_- (optional)
     fidelity     : optional fidelity to display in the title
     wigner_range : plot half-range (default: sqrt(N_ph) + 1.5)
     title        : appended to figure suptitle
@@ -204,19 +204,21 @@ def plot_wigner_result(
 # ─────────────────────────────────────────────────────────────────────────────
 
 def plot_density_matrix(rho: np.ndarray, title: str = "", fidelity: float | None = None) -> plt.Figure:
-    """2-panel figure: |ρ_nm| magnitude | arg(ρ_nm) phase, both as pcolormesh."""
+    """2-panel figure: Re(ρ_nm) | Im(ρ_nm), both as pcolormesh on a shared symmetric scale."""
     N_ph = rho.shape[0]
     photon_idx = np.arange(N_ph)
-    mag = np.abs(rho)
-    phase = np.angle(rho)
+    re = np.real(rho)
+    im = np.imag(rho)
+    # Shared symmetric colour scale so the two panels are directly comparable.
+    vlim = max(float(np.abs(rho).max()), 1e-12)
 
     fig, axes = plt.subplots(1, 2, figsize=(10, 5))
 
     ax = axes[0]
-    c0 = ax.pcolormesh(photon_idx, photon_idx, mag, cmap="RdBu_r", vmin=-1, vmax=1)
+    c0 = ax.pcolormesh(photon_idx, photon_idx, re, cmap="RdBu_r", vmin=-vlim, vmax=vlim)
     cb = fig.colorbar(c0, ax=ax)
-    cb.set_label(r"$|\rho_{nm}|$", fontsize=_LABEL_FS)
-    ax.set_title(r"$|\rho_{nm}|$", fontsize=_TITLE_FS)
+    cb.set_label(r"$\mathrm{Re}(\rho_{nm})$", fontsize=_LABEL_FS)
+    ax.set_title(r"$\mathrm{Re}(\rho_{nm})$", fontsize=_TITLE_FS)
     ax.set_xlabel("m", fontsize=_LABEL_FS)
     ax.set_ylabel("n", fontsize=_LABEL_FS)
     ax.set_xticks(photon_idx)
@@ -224,10 +226,10 @@ def plot_density_matrix(rho: np.ndarray, title: str = "", fidelity: float | None
     ax.grid(linestyle="dashed")
 
     ax = axes[1]
-    c1 = ax.pcolormesh(photon_idx, photon_idx, phase, cmap="hsv", vmin=-np.pi, vmax=np.pi)
+    c1 = ax.pcolormesh(photon_idx, photon_idx, im, cmap="RdBu_r", vmin=-vlim, vmax=vlim)
     cb = fig.colorbar(c1, ax=ax)
-    cb.set_label("rad", fontsize=_LABEL_FS)
-    ax.set_title(r"$\arg(\rho_{nm})$", fontsize=_TITLE_FS)
+    cb.set_label(r"$\mathrm{Im}(\rho_{nm})$", fontsize=_LABEL_FS)
+    ax.set_title(r"$\mathrm{Im}(\rho_{nm})$", fontsize=_TITLE_FS)
     ax.set_xlabel("m", fontsize=_LABEL_FS)
     ax.set_ylabel("n", fontsize=_LABEL_FS)
     ax.set_xticks(photon_idx)
@@ -238,7 +240,7 @@ def plot_density_matrix(rho: np.ndarray, title: str = "", fidelity: float | None
     if fidelity is not None:
         f_tag = f"F={fidelity * 100:.2f}"
         suptitle = f"{suptitle}  {f_tag}" if suptitle else f_tag
-        axes[0].set_title(fr"$|\rho_{{nm}}|$  {f_tag}", fontsize=_TITLE_FS)
+        axes[0].set_title(fr"$\mathrm{{Re}}(\rho_{{nm}})$  {f_tag}", fontsize=_TITLE_FS)
     if suptitle:
         fig.suptitle(suptitle, fontsize=_SUPTITLE_FS)
     fig.tight_layout(rect=[0, 0, 1, 0.95] if suptitle else None)

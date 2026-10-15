@@ -11,6 +11,8 @@ from .analysis import (
     resolve_parity_time_ns,
     reconstruct_state,
     compute_fidelity,
+    post_selected_average,
+    rescale_parity_by_contrast,
 )
 from .plotting import (
     wigner_from_rho,
@@ -34,6 +36,8 @@ __all__ = [
     "resolve_parity_time_ns",
     "reconstruct_state",
     "compute_fidelity",
+    "post_selected_average",
+    "rescale_parity_by_contrast",
     # plotting
     "wigner_from_rho",
     "plot_wigner_disps",

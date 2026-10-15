@@ -27,19 +27,21 @@ The qubit-cavity system targeted by these nodes consists of a superconducting tr
 | 06i | `06i_fNgN1_resonator_spectroscopy.py` | Readout resonator spectroscopy conditioned on cavity Fock state N |
 | 06j | `06j_coherent_ge_iq_blobs.py` | IQ blobs for GE discriminator in presence of a coherent cavity state |
 | 07 | `07_cavity_coherent_T2.py` | Measure T₂ of a coherent cavity state (Ramsey-style) |
-| 08 | `08_parity_time_measurement.py` | Calibrate the parity-time t_parity for Wigner tomography |
+| 08 | `08_parity_time_measurement.py` | Calibrate the parity-time t_parity (and parity_contrast, used by 13's contrast rescaling) for Wigner tomography |
 | 10 | `10_cavity_fock1_T1.py` | Measure T₁ of the |1⟩ Fock state (prepared via sideband π) |
 | 11 | `11_cavity_fock1_T2.py` | Measure T₂ of the |1⟩ Fock state (Ramsey-style) |
 | 12 | `12_cavity_reset_test.py` | Verify cavity active reset fidelity |
-| 13 | `13_wigner_tomography_2d.py` | Full 2D Wigner function tomography with MLE reconstruction |
+| 13 | `13_wigner_tomography_2d.py` | Full 2D Wigner function tomography with MLE reconstruction; contrast rescaling (default on) and opt-in post-selection per arXiv:2503.10623 |
 | 14 | `14_qubit_gef_thresholds.py` | Calibrate GEF readout thresholds via LDA on IQ data |
 | 15 | `15_active_gef_reset_test.py` | Verify active GEF reset fidelity |
 | 16 | `16_cavity_bringup_graph.py` | Orchestrated bring-up graph for a new cavity mode |
 | 17 | `17_sideband_bringup_graph.py` | Orchestrated bring-up graph for the f0g1 sideband transition |
 | 18 | `18_sideband_retuning_graph.py` | Adaptive retuning graph for the sideband transition |
 | 19 | `19_cavity_retuning_graph.py` | Full cavity retuning orchestration graph |
+| 20 | `20_fNgN1_pulse_train.py` | Sideband pulse-train fidelity calibration (Appendix F of arXiv:2503.10623) |
+| 22 | `22_sideband_snap_stark_phase.py` | Parasitic AC-Stark phases a sideband SNAP layer leaves on the Fock levels it does not address (s12, s21) |
 
-Note: the qubit-side dispersive shift nodes (`07a_dispersive_shift.py`, `07b_dispersive_shift_gef.py`) live in `1Q_calibrations/`, not here — they characterize the GE/GEF qubit transitions themselves rather than a specific cavity mode.
+Note: the qubit-side dispersive shift nodes (`07a_dispersive_shift.py`, `07b_dispersive_shift_gef.py`) live in `1Q_calibrations/`, not here — they characterize the GE/GEF qubit transitions themselves rather than a specific cavity mode. The same is true of `1Q_calibrations/08g_readout_clear_pulse_calibration.py`, which calibrates a CLEAR-style readout+active-reset pulse (`qubit.resonator.operations["readout_clear"]`) — an optional prerequisite for `13` (set `readout_pulse_name="readout_clear"`) that shortens effective depletion time and reduces residual-photon dephasing of the parity measurement.
 
 ### Bring-up order
 
@@ -50,7 +52,7 @@ For a fresh qubit-cavity system:
      ↓
    03, 07          ← coherence characterization
      ↓
-   08 → 13        ← Wigner tomography pipeline
+   08 → (1Q: 08g, optional) → 13        ← Wigner tomography pipeline
      ↓
    10, 11          ← Fock |1⟩ coherence
 ```
@@ -89,6 +91,8 @@ Each node delegates analysis, plotting, and parameter management to a correspond
 | `wigner_tomography_2d/` | analysis, dataset, parameters, plotting | MLE Wigner reconstruction + photon statistics |
 | `qubit_gef_thresholds/` | analysis, parameters, plotting | LDA threshold calibration for GEF |
 | `active_gef_reset_test/` | parameters | Active reset verification parameters |
+| `fNgN1_pulse_train/` | analysis, parameters, plotting | Pulse-train fidelity decay fit (Appendix F) |
+| `sideband_snap_stark_phase/` | analysis, parameters, plotting | Test/reference fringe fit for the sideband SNAP parasitic Stark phase |
 
 ---
 

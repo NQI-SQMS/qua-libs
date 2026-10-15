@@ -1,0 +1,13 @@
+--- a/qualibration_libs/analysis/fitting.py
++++ b/qualibration_libs/analysis/fitting.py
+@@ -142,7 +142,10 @@ def fit_oscillation_decay_exp(da, dim):
+         except RuntimeError:
+             print(f"{a=}, {f=}, {phi=}, {offset=}, {decay=}")
+             plt.plot(x, oscillation_decay_exp(x, a, f, phi, offset, decay))
+             plt.plot(x, y)
+             plt.show()
+-            # raise e
++            # Return NaN array so apply_ufunc doesn't receive None and crash
++            n_params = 5
++            n_cov = n_params * n_params
++            return np.full(n_params + n_cov, np.nan)

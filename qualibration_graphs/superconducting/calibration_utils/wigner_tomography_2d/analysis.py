@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import logging
 import math
+import warnings
 from pathlib import Path
 from typing import Optional
 
@@ -414,3 +415,62 @@ def compute_fidelity(rho: np.ndarray, target) -> float:
     if target.ndim == 1:
         return float(np.real(target.conj() @ rho @ target))
     return float(np.real(np.trace(target @ rho)))
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Post-selection and contrast rescaling (arXiv:2503.10623, Sec. S8 A / VI)
+# ─────────────────────────────────────────────────────────────────────────────
+
+def post_selected_average(
+    state_raw: np.ndarray,
+    herald_raw: Optional[np.ndarray] = None,
+) -> tuple[np.ndarray, float]:
+    """Average per-shot excitation outcomes, optionally discarding herald-rejected shots.
+
+    Parameters
+    ----------
+    state_raw  : (n_shots, N_probe) per-shot excitation outcome (0/1)
+    herald_raw : (n_shots, N_probe) per-shot herald accept flag (1=accepted), or
+                 None to skip post-selection (plain shot average).
+
+    Returns
+    -------
+    state_avg         : (N_probe,) shot-averaged excitation probability, computed
+                         only over accepted shots when herald_raw is given.
+    accepted_fraction : float in [0, 1] — mean acceptance rate over all shots and
+                         probe points (1.0 when herald_raw is None).
+    """
+    state_raw = np.asarray(state_raw, dtype=np.float64)
+    if herald_raw is None:
+        return np.mean(state_raw, axis=0), 1.0
+
+    herald_raw = np.asarray(herald_raw, dtype=bool)
+    accepted_fraction = float(np.mean(herald_raw))
+
+    masked = np.where(herald_raw, state_raw, np.nan)
+    with warnings.catch_warnings():
+        # nanmean warns ("Mean of empty slice") on probe points with zero
+        # accepted shots; the fallback below handles those explicitly.
+        warnings.simplefilter("ignore", category=RuntimeWarning)
+        state_avg = np.nanmean(masked, axis=0)
+    # Probe points with zero accepted shots fall back to the unfiltered average
+    # rather than propagating NaN into the reconstruction.
+    no_accepted = np.all(~herald_raw, axis=0)
+    if np.any(no_accepted):
+        state_avg[no_accepted] = np.mean(state_raw, axis=0)[no_accepted]
+
+    return state_avg, accepted_fraction
+
+
+def rescale_parity_by_contrast(
+    parity_raw: np.ndarray,
+    contrast: Optional[float],
+) -> tuple[np.ndarray, float]:
+    """Divide raw parity by a calibrated contrast factor (node 08 pair.parity_contrast).
+
+    Returns (parity_rescaled, contrast_used). contrast_used is 1.0 (no-op) when
+    contrast is None, non-finite, or zero.
+    """
+    if contrast is None or not np.isfinite(contrast) or contrast == 0:
+        return np.asarray(parity_raw, dtype=np.float64).copy(), 1.0
+    return np.asarray(parity_raw, dtype=np.float64) / contrast, float(contrast)

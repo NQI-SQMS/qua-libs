@@ -14,7 +14,7 @@ parameters most likely to drift between cooldowns or after hardware changes:
 the displacement amplitude scale and the qubit–cavity dispersive shift.
 """
 
-from typing import List
+from typing import List, Optional
 
 from qualibrate import GraphParameters, QualibrationGraph, QualibrationLibrary
 from calibration_utils.bringup_graphs import should_repeat_displacement_vacuum
@@ -29,6 +29,14 @@ class CavityRetuningParameters(GraphParameters):
     cavity_mode_name: str = "alice"
     """Which cavity mode to recalibrate: 'alice' or 'bob'."""
     max_displacement_vacuum_iterations: int = 5
+    displacement_pulse_length_ns: Optional[int] = None
+    """Desired displacement gate length [ns] (multiple of 4, >= 16), or None to keep the
+    length already stored in QUAM.  The amplitude stays pinned at the DAC ceiling, so
+    the length sets alpha_max instead (alpha_max ∝ length).  With the adaptive loop
+    enabled this is the *starting* length: escalation may grow it.
+
+    Note: like cavity_mode_name, this is read when the graph is built, so overriding it
+    at run time does not reach the node -- edit the default or pass it to the node copy."""
 
 
 with QualibrationGraph.build(
@@ -41,6 +49,7 @@ with QualibrationGraph.build(
     displ = library.nodes["02_displacement_calibration_vacuum"].copy(
         name="displacement_calibration",
         mode_name=mode,
+        displacement_pulse_length_ns=graph.parameters.displacement_pulse_length_ns,
         amp_min=-4.0,
         amp_max=4.0,
         amp_points=61,

@@ -65,11 +65,35 @@ class NodeSpecificParameters(RunnableParameters):
     loop tries to ensure the swept amplitude_scale range reaches at least
     target_n_sigma * sigma_fit before accepting the calibration as final."""
     displacement_pulse_duration_ns: Optional[int] = None
-    """Override the displacement pulse duration [ns] (must be a multiple of
-    4 ns). None -> use the calibrated/default pulse length. Set automatically
-    by the adaptive escalation in update_state once amplitude headroom
-    (AMP_SCALE_LIMIT) is exhausted; mirrors the identical parameter in
-    28_displacement_calibration_pnrs.py."""
+    """Play-time override of the displacement pulse duration [ns] (must be a
+    multiple of 4 ns). None -> use the calibrated/default pulse length.
+
+    NOTE: this is a `duration=` argument on play() and is NOT written back to
+    QUAM, so downstream nodes (which call cavity_mode.displacement() without a
+    length) keep playing the stored pulse length.  To *choose* the gate length
+    use displacement_pulse_length_ns instead.
+
+    Mutually exclusive with displacement_pulse_length_ns, and rejected together
+    with use_adaptive=True (whose escalation grows the stored length, which this
+    override would then mask)."""
+    displacement_pulse_length_ns: Optional[int] = None
+    """Desired displacement gate length [ns] (must be a multiple of 4 ns, >= 16).
+
+    Unlike displacement_pulse_duration_ns, this redefines the stored QUAM pulse
+    before the QUA config is generated and is recorded as a state update, so the
+    chosen length persists and every downstream node inherits it.  All time-like
+    envelope attributes (sigma, flat_length) are scaled by the same factor as the
+    length, so the pulse keeps its shape.
+
+    The displacement amplitude is NOT a free parameter: update_state always parks
+    it at MAX_VOLTAGE / AMP_SCALE_LIMIT (the DAC ceiling).  Changing the length
+    therefore rescales alpha_max, roughly linearly (alpha_max ∝ length), which is
+    the physically meaningful trade-off: a shorter gate reaches fewer photons.
+
+    With use_adaptive=True this is a *starting* length rather than an exact one:
+    the escalation only grows the stored pulse, and a stored pulse that is already
+    longer is left alone so a previous escalation is not undone.  Set
+    use_adaptive=False to force the gate to exactly this length."""
     use_adaptive: bool = False
     """Enable the amplitude/duration escalation loop in update_state (mirrors
     04b_power_rabi.py's use_adaptive). When False, update_state behaves

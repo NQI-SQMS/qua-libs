@@ -42,6 +42,20 @@ class NodeSpecificParameters(RunnableParameters):
     sideband_pulse_duration_ns: Optional[int] = None
     """Override the sideband pulse flat-top duration [ns] during active cooling.
     When None, the calibrated pi_flat_top_length_ns from pair.transitions is used."""
+    use_active_gef_qubit_reset: bool = False
+    """Use qubit.reset_qubit_active_gef() instead of the standard passive
+    thermalization wait between shots. Recommended when sideband drives can leave
+    the qubit outside the g/e subspace (leaked to |f⟩), since GEF active reset
+    corrects f→e→g; a plain wait does not distinguish |f⟩ from |e⟩/|g⟩.
+    Requires qubit.resonator.gef_centers to be calibrated (node 15_active_gef_reset_test
+    / GEF IQ blobs)."""
+    use_per_step_parity_correction: bool = False
+    """Use CavityTransmonPair.fock_prep_qua_pc instead of the plain open-loop
+    fock_prep_qua to prepare Fock |fock_level+1⟩. Runs a parity check +
+    real-time correction after every sideband step, improving signal contrast
+    at high Fock levels (prep errors otherwise compound step-by-step).
+    Requires pair.parity_time (or pair.chi) to be calibrated. Default False
+    preserves the existing open-loop preparation exactly."""
 
 
 class Parameters(

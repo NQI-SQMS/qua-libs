@@ -139,7 +139,10 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
                 for i, qubit in multiplexed_qubits.items():
                     # ── |g, k+1⟩ blob ──────────────────────────────────────
                     if node.parameters.preparation_type == "sideband":
-                        pair.fock_prep_qua(k + 1, qubit)
+                        if node.parameters.use_per_step_parity_correction:
+                            pair.fock_prep_qua_pc(k + 1, qubit)
+                        else:
+                            pair.fock_prep_qua(k + 1, qubit)
                     else:
                         cav_mode.cavity_mode_drive.play(
                             "displacement",
@@ -170,11 +173,17 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
                             chi_hz=chi_hz,
                             pair=pair,
                         )
-                    qubit.xy.wait(2 * qubit.thermalization_time // 4)
+                    if node.parameters.use_active_gef_qubit_reset:
+                        qubit.reset_qubit_active_gef()
+                    else:
+                        qubit.xy.wait(2 * qubit.thermalization_time // 4)
 
                     # ── |e, k+1⟩ blob ──────────────────────────────────────
                     if node.parameters.preparation_type == "sideband":
-                        pair.fock_prep_qua(k + 1, qubit)
+                        if node.parameters.use_per_step_parity_correction:
+                            pair.fock_prep_qua_pc(k + 1, qubit)
+                        else:
+                            pair.fock_prep_qua(k + 1, qubit)
                     else:
                         cav_mode.cavity_mode_drive.play(
                             "displacement",
@@ -209,7 +218,10 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
                             chi_hz=chi_hz,
                             pair=pair,
                         )
-                    qubit.xy.wait(2 * qubit.thermalization_time // 4)
+                    if node.parameters.use_active_gef_qubit_reset:
+                        qubit.reset_qubit_active_gef()
+                    else:
+                        qubit.xy.wait(2 * qubit.thermalization_time // 4)
 
                 align()
 

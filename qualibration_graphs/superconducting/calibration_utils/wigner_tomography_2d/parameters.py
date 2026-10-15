@@ -80,6 +80,37 @@ class NodeSpecificParameters(RunnableParameters):
     """Apply ge readout confusion matrix correction to averaged
     excitation probabilities before computing parity."""
 
+    use_contrast_rescaling: bool = True
+    """Rescale the reconstructed parity by cavity_transmon_pairs[...].parity_contrast
+    (calibrated by node 08_parity_time_measurement at the same parity_time_ns) to
+    compensate for ancilla decoherence and finite measurement bandwidth during the
+    parity Ramsey (arXiv:2503.10623, Sec. S8 A). Falls back to a no-op (contrast=1.0,
+    logged as a warning) when pair.parity_contrast is unset — e.g. node 08 has not
+    been (re)run for the currently resolved parity_time_ns."""
+
+    use_post_selection: bool = False
+    """Add a herald readout right after Fock-state preparation (before the probe
+    displacement) and discard shots where the ancilla is not in |g> — mitigates
+    corruption of the prepared cavity state from ancilla leakage during preparation
+    (arXiv:2503.10623, Sec. VI). This is opt-in because it adds one extra
+    measurement + resonator depletion wait per shot per probe point. When True, the
+    herald result is streamed per-shot into ds_raw so post-selection can be
+    re-applied/undone in post-processing without re-running hardware. When False,
+    no herald data is collected at all (raw state/parity arrays are still always
+    saved regardless of this flag)."""
+
+    herald_discrimination: Literal["ge", "gef"] = "ge"
+    """[use_post_selection only] 'ge': simple ge-threshold check (default, no extra
+    prerequisites). 'gef': 3-state g/e/f discrimination via qubit.readout_state_gef,
+    also catching |f> leakage — requires node 15 (qubit_gef_thresholds) calibration."""
+
+    readout_pulse_name: str = "readout"
+    """Name of the resonator readout operation used for every measurement in this
+    node (the herald readout and the final parity readout). Set to 'readout_clear'
+    once a CLEAR-style readout-reset pulse has been calibrated (see
+    08g_readout_clear_pulse_calibration) to shorten effective depletion time and
+    reduce residual-photon dephasing of the parity measurement."""
+
     wigner_range: float = 0.0
     """Half-range of the Wigner function plot in photon units.
     0 → auto-scaled from sqrt(N_ph) + 1.5."""
@@ -126,6 +157,19 @@ class NodeSpecificParameters(RunnableParameters):
     exhausts this count without passing, the shot proceeds with an improperly prepared
     state, contributing as noise.  Increase for high-Fock targets where fidelity is
     lower and more retries are expected."""
+
+    use_per_step_parity_correction: bool = False
+    """[fock_prep_method='sideband' only] After every individual f{j}g{j+1} sideband
+    step, run a parity Ramsey check (expected parity of Fock |j+1>) and, on mismatch,
+    force the qubit to |f> (EF_x180 if measured |e>; x180+EF_x180 if measured |g>)
+    and replay that step's sideband pi-pulse once — see
+    CavityTransmonPair.fock_prep_qua_pc. This corrects a wrong-parity step in real
+    time at each step of the ladder, rather than only checking once at the end of
+    the whole chain and restarting it (as 'sfp_pf' does). Only valid with
+    fock_prep_protocol='sfo' (the default); create_qua_program raises ValueError
+    if combined with 'sfp' or 'sfp_pf', since those are different per-step/
+    whole-chain correction strategies at the same granularity. Default False
+    preserves the current 'sfo'/'sfp' behaviour and saved-data format exactly."""
 
     use_active_gef_qubit_reset: bool = True
     """[sfp / sfp_pf only] Use qubit.reset_qubit_active_gef() instead of the

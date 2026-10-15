@@ -162,7 +162,10 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
                     with for_(*from_array(detuning_sign, detuning_signs)):
                         for i, qubit in multiplexed_qubits.items():
                             # -- Fock state preparation --------------------------
-                            pair.fock_prep_qua(k + 1, qubit)
+                            if node.parameters.use_per_step_parity_correction:
+                                pair.fock_prep_qua_pc(k + 1, qubit)
+                            else:
+                                pair.fock_prep_qua(k + 1, qubit)
 
                             # -- π_ge at chi_focka-shifted frequency ------------
                             qubit.xy.update_frequency(ge_if_k)
@@ -207,7 +210,10 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
                                 chi_hz=chi_hz,
                                 pair=pair,
                             )
-                            qubit.xy.wait(2 * qubit.thermalization_time // 4)
+                            if node.parameters.use_active_gef_qubit_reset:
+                                qubit.reset_qubit_active_gef()
+                            else:
+                                qubit.xy.wait(2 * qubit.thermalization_time // 4)
 
                         align()
 

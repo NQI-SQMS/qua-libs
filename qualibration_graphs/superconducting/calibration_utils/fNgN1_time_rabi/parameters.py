@@ -48,6 +48,20 @@ class NodeSpecificParameters(RunnableParameters):
     """Override the ramp length [ns] for each edge (rise or fall) of the FlatTopGaussianPulse.
     Total pulse length = flat_top + 2 * ramp_length_ns. Must be a multiple of 4.
     When None, the ramp length is preserved from the current pulse definition."""
+    use_active_gef_qubit_reset: bool = False
+    """Use qubit.reset_qubit_active_gef() instead of the standard passive
+    thermalization wait between shots. Recommended when sideband drives can leave
+    the qubit outside the g/e subspace (leaked to |f⟩), since GEF active reset
+    corrects f→e→g; a plain wait does not distinguish |f⟩ from |e⟩/|g⟩.
+    Requires qubit.resonator.gef_centers to be calibrated (node 15_active_gef_reset_test
+    / GEF IQ blobs)."""
+    use_per_step_parity_correction: bool = False
+    """Use CavityTransmonPair.fock_prep_qua_pc instead of the plain open-loop
+    fock_prep_qua to build the Fock-state prefix before this node's sweep/fit.
+    Runs a parity check + real-time correction after every sideband step of the
+    prefix, improving signal contrast at high Fock levels (prep errors otherwise
+    compound step-by-step). Requires pair.parity_time (or pair.chi) to be
+    calibrated. Default False preserves the existing open-loop prefix exactly."""
 
 
 class Parameters(

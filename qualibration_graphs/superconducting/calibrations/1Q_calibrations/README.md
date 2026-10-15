@@ -208,6 +208,7 @@ QM's GEF-centres scaling fix (`gef_centers_in_raw_adc`) was ported into node 15.
 | 07a | `07a_dispersive_shift.py` | Measure dispersive shift χ (qubit GE transition) |
 | 07b | `07b_dispersive_shift_gef.py` | Measure χ for GEF levels |
 | 08f | `08f_readout_depletion.py` | Optimize resonator depletion time |
+| 08g | `08g_readout_clear_pulse_calibration.py` | Calibrate a CLEAR-style readout+active-reset pulse (`readout_clear`), shortening effective depletion time / residual-photon dephasing beyond 08f |
 | 08d | `08d_readout_length_optimization.py` | Optimize readout pulse length for SNR |
 | 08e | `08e_readout_frequency_amplitude_optimization.py` | 2D frequency × amplitude readout optimization |
 | 14e | `14e_readout_gef_power_optimization.py` | GEF readout power optimization |
