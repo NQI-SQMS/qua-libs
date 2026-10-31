@@ -108,11 +108,16 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
                 # ── |e⟩ sweep ──────────────────────────────────────────────
                 with for_(*from_array(df, dfs)):
                     for i, qubit in multiplexed_qubits.items():
-                        qubit.xy.wait(qubit.thermalization_time // 4)
+                        # Wait on every channel of the qubit: readout_state() measures on the
+                        # resonator, which an xy-scoped wait does not delay, so the probe would
+                        # fire before the thermalization wait and the x180 ever happened.
+                        qubit.wait(qubit.thermalization_time // 4)
                         qubit.xy.play("x180")
                         qubit.resonator.update_frequency(
                             qubit.resonator.intermediate_frequency + df
                         )
+                        # The x180 must complete before the probe.
+                        qubit.align()
                         qubit.readout_state(None, I=I[i], Q=Q[i], I_st=I_st[i], Q_st=Q_st[i])
                     align()
 

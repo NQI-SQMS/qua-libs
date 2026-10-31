@@ -118,6 +118,14 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
         ),
     }
 
+    # Elements a barrier between two state preparations has to cover, besides the qubit's own
+    # channels. An explicit element list rather than a bare align(): the cavity nodes share a
+    # physical port with the SNAP elements, and a global align makes the OPX1000 compiler
+    # allocate a slot for every one of them (see SNAPGate.apply in quam-builder).
+    prep_barrier_elements = [cav_mode.cavity_mode_drive.name]
+    if sideband_drive is not None:
+        prep_barrier_elements.append(sideband_drive.name)
+
     with program() as node.namespace["qua_program"]:
         n = declare(int)
         n_st = declare_stream()
@@ -163,6 +171,11 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
                             pair=pair,
                         )
                     qubit.xy.wait(2 * qubit.thermalization_time // 4)
+                    # The qubit thermalization wait above is xy-scoped, so without this barrier
+                    # the displacement below would play on an undelayed cavity timeline: the
+                    # coherent state would be created early and decay while the qubit was still
+                    # thermalizing, biasing the |e, α⟩ blob amplitude.
+                    align(qubit.xy.name, qubit.resonator.name, *prep_barrier_elements)
 
                     # ── |e, α⟩ blob ────────────────────────────────────────
                     cav_mode.cavity_mode_drive.play(

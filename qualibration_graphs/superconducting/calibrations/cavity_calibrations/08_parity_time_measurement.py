@@ -185,8 +185,9 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
                         qubit.xy.update_frequency(node.namespace["base_qubit_if"])
 
                         # -- Ramsey: x90 -> wait(tau) -> ±x90 (polarity) ----------
-                        for i, qubit in multiplexed_qubits.items():
-                            align(qubit.xy.name)
+                        # No barrier needed here: align() above already synchronized every
+                        # element and only an update_frequency has run since. A single-element
+                        # align() is a no-op anyway.
                         with strict_timing_():
                             for i, qubit in multiplexed_qubits.items():
                                 qubit.xy.play("x90")

@@ -110,8 +110,10 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
                         # Reset to ge frequency
                         qubit.xy.update_frequency(qubit.xy.intermediate_frequency)
                         qubit.align()
-                        # Wait idle_time (|f⟩ decays)
-                        qubit.resonator.wait(t)
+                        # Wait idle_time (|f⟩ decays) on every channel of the qubit, not just the
+                        # resonator: the mapping x180 below is played on xy, and an xy timeline
+                        # that was not delayed would execute it at the start of the idle window.
+                        qubit.wait(t)
 
                     # Apply ge pi pulse before readout for improved readout fidelity
                     for i, qubit in multiplexed_qubits.items():

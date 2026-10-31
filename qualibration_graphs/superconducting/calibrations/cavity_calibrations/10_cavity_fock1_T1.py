@@ -226,6 +226,12 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
                             n1_if = pair.ge_if_at_fock(qubit, 1)
 
                             # -- 2b. Fock |1> prep: D(alpha1) -> SNAP₀ -> D(alpha2)
+                            # The thermalization wait above is xy-scoped; the sideband branch
+                            # gates it with its own align, this one did not, so the displacement
+                            # used to start before the qubit had thermalized. Explicit element
+                            # list, not a bare align(): this branch reaches snap_gate, whose
+                            # elements share a port and would all be allocated by a global align.
+                            align(qubit.xy.name, cavity_mode.cavity_mode_drive.name, qubit.resonator.name)
                             cavity_mode.displacement(amplitude=node.namespace["amp_scale1"])
                             cavity_mode.snap_gate.apply_single(
                                 fock_level=0, theta=np.pi, pair=pair, qubit=qubit
