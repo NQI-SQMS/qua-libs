@@ -82,6 +82,156 @@ def custom_param(node: QualibrationNode[Parameters, Quam]):
 node.machine = Quam.load()
 
 
+# ─────────────────────────────────────────────────────────────────────────────
+# Private helpers
+# ─────────────────────────────────────────────────────────────────────────────
+
+def _build_state_program(qubits, if_detuning_array, n_shots, state, amp_factor, p):
+    """
+    Build a QUA program that sweeps the GEF readout frequency (outer loop) and
+    collects n_shots single-shot IQ measurements per frequency point for one prepared state.
+
+    The amplitude is baked in at compile time, so a new program is compiled per amplitude step.
+    Stream names: I{state}{1-indexed qubit}, Q{state}{1-indexed qubit}.
+    Output shape after fetch: (n_freq, n_shots).
+    """
+    num_qubits = len(qubits)
+
+    with program() as qua_prog:
+        n = declare(int)
+        df = declare(int)
+        counter = declare(int, value=0)
+        counter_st = declare_stream()
+
+        I_vars = [declare(fixed) for _ in range(num_qubits)]
+        Q_vars = [declare(fixed) for _ in range(num_qubits)]
+        I_streams = [declare_stream() for _ in range(num_qubits)]
+        Q_streams = [declare_stream() for _ in range(num_qubits)]
+
+        with for_(*from_array(df, if_detuning_array)):
+            # Set resonator IF to GEF base frequency + current detuning step
+            for qubit in qubits:
+                gef_shift = qubit.resonator.GEF_frequency_shift or 0
+                update_frequency(
+                    qubit.resonator.name,
+                    qubit.resonator.intermediate_frequency + gef_shift + df,
+                )
+            save(counter, counter_st)
+
+            with for_(n, 0, n < n_shots, n + 1):
+                # ── State preparation ────────────────────────────────────────
+                if state == "g":
+                    for qubit in qubits:
+                        qubit.reset(p.reset_type, p.simulate)
+                    align()
+
+                elif state == "e":
+                    for qubit in qubits:
+                        qubit.reset(p.reset_type, p.simulate)
+                    align()
+                    for qubit in qubits:
+                        qubit.xy.play("x180")
+                        qubit.align()
+
+                elif state == "f":
+                    for qubit in qubits:
+                        qubit.reset(p.reset_type, p.simulate)
+                    align()
+                    for qubit in qubits:
+                        qubit.xy.play("x180")
+                        qubit.align()
+                        update_frequency(
+                            qubit.xy.name,
+                            qubit.xy.intermediate_frequency + qubit.anharmonicity,
+                        )
+                        qubit.xy.play(p.ef_pi_pulse)
+                        update_frequency(qubit.xy.name, qubit.xy.intermediate_frequency)
+                        qubit.align()
+
+                # ── Readout ─────────────────────────────────────────────────
+                for i, qubit in enumerate(qubits):
+                    qubit.resonator.measure(
+                        p.operation,
+                        qua_vars=(I_vars[i], Q_vars[i]),
+                        amplitude_scale=amp_factor,
+                    )
+                    qubit.resonator.wait(qubit.resonator.depletion_time // 4)
+                    save(I_vars[i], I_streams[i])
+                    save(Q_vars[i], Q_streams[i])
+
+            assign(counter, counter + 1)
+
+        with stream_processing():
+            counter_st.save("iteration")
+            for i in range(num_qubits):
+                I_streams[i].buffer(n_shots).buffer(len(if_detuning_array)).save(f"I{state}{i + 1}")
+                Q_streams[i].buffer(n_shots).buffer(len(if_detuning_array)).save(f"Q{state}{i + 1}")
+
+    return qua_prog
+
+
+def _combine_checkpoints(checkpoint_dir: Path, qubits) -> xr.Dataset:
+    """Load all .npz checkpoint files and assemble into an xarray Dataset with dims
+    (qubit, frequency, amplitude, shot)."""
+    cp_files = sorted(checkpoint_dir.glob("amp_step_*.npz"))
+    if not cp_files:
+        raise RuntimeError(f"No checkpoint files found in {checkpoint_dir}")
+
+    qubit_names = [q.name for q in qubits]
+    num_qubits = len(qubits)
+    states = ["g", "e", "f"]
+
+    amp_scales = []
+    all_data = []
+
+    for cp_file in cp_files:
+        cp = np.load(cp_file, allow_pickle=True)
+        amp_scales.append(float(cp["amp_scale"]))
+        step = {}
+        for state in states:
+            for qi in range(num_qubits):
+                step[(state, qi)] = (cp[f"I{state}{qi}"], cp[f"Q{state}{qi}"])
+        all_data.append(step)
+        if_detuning_array = cp["if_detuning_array"]
+
+    amp_array = np.array(amp_scales)
+    n_amp = len(amp_array)
+    n_shots = all_data[0][("g", 0)][0].shape[1]
+
+    ds_vars = {}
+    for state in states:
+        for qi, q_name in enumerate(qubit_names):
+            # Each checkpoint entry has shape (n_freq, n_shots); stack over amplitude → (n_freq, n_amp, n_shots)
+            I_all = np.stack([all_data[ai][(state, qi)][0] for ai in range(n_amp)], axis=1)
+            Q_all = np.stack([all_data[ai][(state, qi)][1] for ai in range(n_amp)], axis=1)
+            ds_vars.setdefault(f"I{state}", []).append(I_all)
+            ds_vars.setdefault(f"Q{state}", []).append(Q_all)
+
+    ds_data_vars = {}
+    for key, arrays in ds_vars.items():
+        # Stack over qubit axis → (n_qubits, n_freq, n_amp, n_shots)
+        stacked = np.stack(arrays, axis=0)
+        ds_data_vars[key] = xr.DataArray(stacked, dims=["qubit", "frequency", "amplitude", "shot"])
+
+    return xr.Dataset(
+        ds_data_vars,
+        coords={
+            "qubit": qubit_names,
+            "frequency": xr.DataArray(
+                if_detuning_array.astype(float),
+                dims=["frequency"],
+                attrs={"long_name": "GEF readout IF detuning", "units": "Hz"},
+            ),
+            "amplitude": xr.DataArray(
+                amp_array,
+                dims=["amplitude"],
+                attrs={"long_name": "amplitude scale factor"},
+            ),
+            "shot": np.arange(n_shots),
+        },
+    )
+
+
 # %% {Create_QUA_program}
 @node.run_action(skip_if=node.parameters.load_data_id is not None)
 def create_qua_program(node: QualibrationNode[Parameters, Quam]):
@@ -307,154 +457,5 @@ def update_state(node: QualibrationNode[Parameters, Quam]):
 def save_results(node: QualibrationNode[Parameters, Quam]):
     node.save()
 
-
-# ─────────────────────────────────────────────────────────────────────────────
-# Private helpers
-# ─────────────────────────────────────────────────────────────────────────────
-
-def _build_state_program(qubits, if_detuning_array, n_shots, state, amp_factor, p):
-    """
-    Build a QUA program that sweeps the GEF readout frequency (outer loop) and
-    collects n_shots single-shot IQ measurements per frequency point for one prepared state.
-
-    The amplitude is baked in at compile time, so a new program is compiled per amplitude step.
-    Stream names: I{state}{1-indexed qubit}, Q{state}{1-indexed qubit}.
-    Output shape after fetch: (n_freq, n_shots).
-    """
-    num_qubits = len(qubits)
-
-    with program() as qua_prog:
-        n = declare(int)
-        df = declare(int)
-        counter = declare(int, value=0)
-        counter_st = declare_stream()
-
-        I_vars = [declare(fixed) for _ in range(num_qubits)]
-        Q_vars = [declare(fixed) for _ in range(num_qubits)]
-        I_streams = [declare_stream() for _ in range(num_qubits)]
-        Q_streams = [declare_stream() for _ in range(num_qubits)]
-
-        with for_(*from_array(df, if_detuning_array)):
-            # Set resonator IF to GEF base frequency + current detuning step
-            for qubit in qubits:
-                gef_shift = qubit.resonator.GEF_frequency_shift or 0
-                update_frequency(
-                    qubit.resonator.name,
-                    qubit.resonator.intermediate_frequency + gef_shift + df,
-                )
-            save(counter, counter_st)
-
-            with for_(n, 0, n < n_shots, n + 1):
-                # ── State preparation ────────────────────────────────────────
-                if state == "g":
-                    for qubit in qubits:
-                        qubit.reset(p.reset_type, p.simulate)
-                    align()
-
-                elif state == "e":
-                    for qubit in qubits:
-                        qubit.reset(p.reset_type, p.simulate)
-                    align()
-                    for qubit in qubits:
-                        qubit.xy.play("x180")
-                        qubit.align()
-
-                elif state == "f":
-                    for qubit in qubits:
-                        qubit.reset(p.reset_type, p.simulate)
-                    align()
-                    for qubit in qubits:
-                        qubit.xy.play("x180")
-                        qubit.align()
-                        update_frequency(
-                            qubit.xy.name,
-                            qubit.xy.intermediate_frequency + qubit.anharmonicity,
-                        )
-                        qubit.xy.play(p.ef_pi_pulse)
-                        update_frequency(qubit.xy.name, qubit.xy.intermediate_frequency)
-                        qubit.align()
-
-                # ── Readout ─────────────────────────────────────────────────
-                for i, qubit in enumerate(qubits):
-                    qubit.resonator.measure(
-                        p.operation,
-                        qua_vars=(I_vars[i], Q_vars[i]),
-                        amplitude_scale=amp_factor,
-                    )
-                    qubit.resonator.wait(qubit.resonator.depletion_time // 4)
-                    save(I_vars[i], I_streams[i])
-                    save(Q_vars[i], Q_streams[i])
-
-            assign(counter, counter + 1)
-
-        with stream_processing():
-            counter_st.save("iteration")
-            for i in range(num_qubits):
-                I_streams[i].buffer(n_shots).buffer(len(if_detuning_array)).save(f"I{state}{i + 1}")
-                Q_streams[i].buffer(n_shots).buffer(len(if_detuning_array)).save(f"Q{state}{i + 1}")
-
-    return qua_prog
-
-
-def _combine_checkpoints(checkpoint_dir: Path, qubits) -> xr.Dataset:
-    """Load all .npz checkpoint files and assemble into an xarray Dataset with dims
-    (qubit, frequency, amplitude, shot)."""
-    cp_files = sorted(checkpoint_dir.glob("amp_step_*.npz"))
-    if not cp_files:
-        raise RuntimeError(f"No checkpoint files found in {checkpoint_dir}")
-
-    qubit_names = [q.name for q in qubits]
-    num_qubits = len(qubits)
-    states = ["g", "e", "f"]
-
-    amp_scales = []
-    all_data = []
-
-    for cp_file in cp_files:
-        cp = np.load(cp_file, allow_pickle=True)
-        amp_scales.append(float(cp["amp_scale"]))
-        step = {}
-        for state in states:
-            for qi in range(num_qubits):
-                step[(state, qi)] = (cp[f"I{state}{qi}"], cp[f"Q{state}{qi}"])
-        all_data.append(step)
-        if_detuning_array = cp["if_detuning_array"]
-
-    amp_array = np.array(amp_scales)
-    n_amp = len(amp_array)
-    n_shots = all_data[0][("g", 0)][0].shape[1]
-
-    ds_vars = {}
-    for state in states:
-        for qi, q_name in enumerate(qubit_names):
-            # Each checkpoint entry has shape (n_freq, n_shots); stack over amplitude → (n_freq, n_amp, n_shots)
-            I_all = np.stack([all_data[ai][(state, qi)][0] for ai in range(n_amp)], axis=1)
-            Q_all = np.stack([all_data[ai][(state, qi)][1] for ai in range(n_amp)], axis=1)
-            ds_vars.setdefault(f"I{state}", []).append(I_all)
-            ds_vars.setdefault(f"Q{state}", []).append(Q_all)
-
-    ds_data_vars = {}
-    for key, arrays in ds_vars.items():
-        # Stack over qubit axis → (n_qubits, n_freq, n_amp, n_shots)
-        stacked = np.stack(arrays, axis=0)
-        ds_data_vars[key] = xr.DataArray(stacked, dims=["qubit", "frequency", "amplitude", "shot"])
-
-    return xr.Dataset(
-        ds_data_vars,
-        coords={
-            "qubit": qubit_names,
-            "frequency": xr.DataArray(
-                if_detuning_array.astype(float),
-                dims=["frequency"],
-                attrs={"long_name": "GEF readout IF detuning", "units": "Hz"},
-            ),
-            "amplitude": xr.DataArray(
-                amp_array,
-                dims=["amplitude"],
-                attrs={"long_name": "amplitude scale factor"},
-            ),
-            "shot": np.arange(n_shots),
-        },
-    )
 
 # %%

@@ -206,6 +206,24 @@ def load_data(node: QualibrationNode[Parameters, Quam]):
     node.parameters.load_data_id = load_data_id
 
 
+def _find_threshold_1d(blob_a: np.ndarray, blob_b: np.ndarray) -> float:
+    """Return the 1D threshold that minimises false detections between blob_a and blob_b.
+
+    Scans candidates at each unique value in the combined distribution and returns
+    the threshold giving fewest total misclassifications.  blob_a is assumed to
+    have the smaller mean (threshold accepts blob_a when data ≤ threshold).
+    """
+    combined = np.sort(np.concatenate([blob_a, blob_b]))
+    best_thr = float(np.mean([np.mean(blob_a), np.mean(blob_b)]))
+    best_err = len(combined) + 1
+    for thr in combined:
+        err = int(np.sum(blob_a > thr)) + int(np.sum(blob_b <= thr))
+        if err < best_err:
+            best_err = err
+            best_thr = float(thr)
+    return best_thr
+
+
 # %% {Analyse data}
 @node.run_action(skip_if=node.parameters.simulate)
 def analyse_data(node: QualibrationNode[Parameters, Quam]):
@@ -257,24 +275,6 @@ def analyse_data(node: QualibrationNode[Parameters, Quam]):
         f"|g/e⟩ mis-classified as |f⟩: {ef_wrong*100:.1f}%)"
     )
     node.outcomes = {"thresholds": "successful"}
-
-
-def _find_threshold_1d(blob_a: np.ndarray, blob_b: np.ndarray) -> float:
-    """Return the 1D threshold that minimises false detections between blob_a and blob_b.
-
-    Scans candidates at each unique value in the combined distribution and returns
-    the threshold giving fewest total misclassifications.  blob_a is assumed to
-    have the smaller mean (threshold accepts blob_a when data ≤ threshold).
-    """
-    combined = np.sort(np.concatenate([blob_a, blob_b]))
-    best_thr = float(np.mean([np.mean(blob_a), np.mean(blob_b)]))
-    best_err = len(combined) + 1
-    for thr in combined:
-        err = int(np.sum(blob_a > thr)) + int(np.sum(blob_b <= thr))
-        if err < best_err:
-            best_err = err
-            best_thr = float(thr)
-    return best_thr
 
 
 # %% {Plot data}
