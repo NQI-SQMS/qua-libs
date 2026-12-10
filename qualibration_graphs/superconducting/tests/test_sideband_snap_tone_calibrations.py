@@ -1,3 +1,6 @@
+# Copyright 2026 Fermi Forward Discovery Group, LLC.
+# Authors: Leonardo Bove, Taeyoon Kim, Joey Yaker.
+# Licensed under the terms in ../calibrations/cavity_calibrations/LICENSE (BSD-3-Clause-style, DOE/SQMS-funded work).
 """Tests for the gaussian sideband SNAP tone calibrations (nodes 23, 24, 25).
 
 These exercise the three analyses on synthetic data with known answers: the

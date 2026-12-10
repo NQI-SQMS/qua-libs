@@ -1,3 +1,6 @@
+# Copyright 2026 Fermi Forward Discovery Group, LLC.
+# Authors: Leonardo Bove, Taeyoon Kim, Joey Yaker.
+# Licensed under the terms in ../calibrations/cavity_calibrations/LICENSE (BSD-3-Clause-style, DOE/SQMS-funded work).
 """Tests for the fNgN1 driven-sideband coherence analysis.
 
 These check that the five-parameter damped vacuum-Rabi fit recovers known rates from

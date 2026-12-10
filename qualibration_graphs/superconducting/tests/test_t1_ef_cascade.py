@@ -1,3 +1,6 @@
+# Copyright 2026 Fermi Forward Discovery Group, LLC.
+# Authors: Leonardo Bove, Taeyoon Kim, Joey Yaker.
+# Licensed under the terms in ../calibrations/cavity_calibrations/LICENSE (BSD-3-Clause-style, DOE/SQMS-funded work).
 """Tests for the three-level cascade fit behind the GEF mode of node 05b_T1_ef.
 
 The cascade is the only place in this node where two lifetimes come out of one dataset, so these
