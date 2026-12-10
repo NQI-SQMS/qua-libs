@@ -169,6 +169,8 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
                             sideband_pulse_duration_ns=node.parameters.sideband_pulse_duration_ns,
                             chi_hz=chi_hz,
                             pair=pair,
+                            qubit=qubit,
+                            max_attempts=node.parameters.cavity_active_cooling_n_repeats,
                         )
                     qubit.xy.wait(2 * qubit.thermalization_time // 4)
                     # The qubit thermalization wait above is xy-scoped, so without this barrier
@@ -210,6 +212,8 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
                             sideband_pulse_duration_ns=node.parameters.sideband_pulse_duration_ns,
                             chi_hz=chi_hz,
                             pair=pair,
+                            qubit=qubit,
+                            max_attempts=node.parameters.cavity_active_cooling_n_repeats,
                         )
                     qubit.xy.wait(2 * qubit.thermalization_time // 4)
 

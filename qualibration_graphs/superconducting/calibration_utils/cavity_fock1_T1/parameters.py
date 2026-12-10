@@ -11,11 +11,22 @@ from qualibration_libs.parameters import (
     CommonNodeParameters,
     IdleTimeNodeParameters,
 )
+from calibration_utils.common_parameters import FockPrepFilterParameters
 
 
 class NodeSpecificParameters(RunnableParameters):
     num_shots: int = 500
     """Number of averages per wait time point."""
+
+    delay_repeats: int = 1
+    """Number of times to repeat the wait per point.  Extends the effective
+    sweep range: total time = delay_repeats × t_per_rep × 4 ns.
+    min/max_wait_time_in_ns define the *per-repeat* range, so the full sweep
+    spans [min, delay_repeats × max] ns.  The x-axis always shows total time.
+
+    Use this when a single ``wait()`` is longer than the QOP accepts: the waits
+    concatenate on the same element, so N successive waits are physically
+    identical to one N× longer wait.  Mirrors ``delay_repeats`` in node 03."""
 
     mode_name: str = "alice"
     """Which cavity mode to probe: attribute name on the Cavity object (e.g. 'alice' or 'bob')."""
@@ -38,7 +49,15 @@ class NodeSpecificParameters(RunnableParameters):
     Negative value displaces in the opposite direction.
     Ignored when fock1_prep_method='sideband'."""
 
-    cavity_reset_type: Literal["thermal", "active_sideband", "active_sideband_v2"] = "thermal"
+    cavity_reset_type: Literal[
+        "thermal",
+        "sideband_cooling",
+        "sideband_cooling_gef",
+        "sideband_feedforward",
+        # deprecated spellings, kept so saved runs still load
+        "active_sideband",
+        "active_sideband_v2",
+    ] = "thermal"
     """How to reset the cavity before each shot.
     'thermal'           - wait thermalization_time_factor x T1 (passive decay).
     'active_sideband'   - cascade sideband pi-pulses to actively remove photons;
@@ -47,12 +66,19 @@ class NodeSpecificParameters(RunnableParameters):
     'active_sideband_v2'- long SB pulse then N×(GEF reset → f0g1 π → GEF reset) per Fock level."""
 
     cavity_active_cooling_fock_n: int = 1
-    """Starting Fock level for active sideband cooling (only used when
-    cavity_reset_type='active_sideband' or 'active_sideband_v2').  Set to 1 for Fock |1> experiments."""
+    """Highest photon number any cavity reset has to clear.
+
+    Active sideband resets walk the ladder down from this level.  The **thermal** reset
+    uses it too: clearing |n> by passive decay needs ``(factor + ln n) x T1``, not
+    ``factor x T1``, because what survives the cascade is its last photon, which decays
+    at the bare rate.  Leaving this at 1 reproduces the old single-photon wait exactly.
+
+    Set it to the largest photon number the sequence actually populates -- e.g. a
+    spectroscopy that prepares |k> and then drives f{k}g{k+1} ends at |k+1>."""
 
     cavity_active_cooling_n_repeats: int = 3
-    """Number of (GEF-reset → f0g1-π → GEF-reset) cycles per Fock level.
-    Only used when cavity_reset_type='active_sideband_v2'."""
+    """(GEF-reset -> f0g1-pi -> GEF-reset) cycles per level for 'sideband_cooling_gef';
+    reused as ``max_attempts`` for 'sideband_feedforward'."""
 
     sideband_pulse_duration_ns: Optional[int] = None
     """Override the sideband pulse flat-top duration [ns] during active cooling.
@@ -74,6 +100,7 @@ class Parameters(
     CommonNodeParameters,
     NodeSpecificParameters,
     IdleTimeNodeParameters,
+    FockPrepFilterParameters,
     QubitsExperimentNodeParameters,
 ):
     pass

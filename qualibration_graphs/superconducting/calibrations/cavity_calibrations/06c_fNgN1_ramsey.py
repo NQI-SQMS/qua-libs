@@ -28,6 +28,9 @@ from quam_builder.architecture.superconducting.qubit_pair.cavity_transmon_pair i
 from calibration_utils.shared import (
     apply_confusion_matrix_correction,
     _get_pair_components,
+    fock_prep_kwargs,
+    make_reset_fns,
+    resolve_qubit_reset_type,
 )
 
 # %% {Node initialisation}
@@ -208,6 +211,10 @@ def _plot_ramsey(ds_fit: xr.Dataset, qubits, fit_results: Dict, k: int, mode_nam
 def create_qua_program(node: QualibrationNode[Parameters, Quam]):
     u = unit(coerce_to_integer=True)
     node.namespace["qubits"] = qubits = get_qubits(node)
+
+    # Transmon reset between shots, resolved from reset_type (the deprecated
+    # use_active_gef_qubit_reset still wins when explicitly set, and says so).
+    _qubit_reset_type = resolve_qubit_reset_type(node)
     num_qubits = len(qubits)
 
     n_avg = node.parameters.num_shots
@@ -223,6 +230,20 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
 
     k = node.parameters.fock_level
     pair, pair_qubit, sideband_drive, cav_mode = _get_pair_components(node)
+
+    # Fock-prep filters. All off by default -> the emitted QUA is unchanged; switch one
+    # on and a rejected shot is reset and prepared again (up to max_prep_attempts)
+    # instead of being discarded, so the dataset shape and analysis are untouched.
+    _prep_kwargs = fock_prep_kwargs(node)
+    if any(_prep_kwargs[_k] for _k in ("use_vacuum_filter", "use_ff_filter", "use_parity_filter")):
+        _cav_reset_fn, _qubit_reset_fn = make_reset_fns(node, pair, pair_qubit, cav_mode, sideband_drive)
+
+        def _prep_reset_fn():
+            _cav_reset_fn()
+            _qubit_reset_fn()
+
+    else:
+        _prep_reset_fn = None
 
     # Calibrated frequency for this transition
     centre_rf = pair.get_transition_rf(k)
@@ -290,10 +311,13 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
                     with for_(*from_array(detuning_sign, detuning_signs)):
                         for i, qubit in multiplexed_qubits.items():
                             # -- Fock state preparation --------------------------
-                            if node.parameters.use_per_step_parity_correction:
-                                pair.fock_prep_qua_pc(k, qubit)
-                            else:
-                                pair.fock_prep_qua(k, qubit)
+                            pair.fock_prep_qua_filtered(
+                                k,
+                                qubit,
+                                mode="retry",
+                                reset_fn=_prep_reset_fn,
+                                **_prep_kwargs,
+                            )
 
                             # -- Prepare qubit in |f⟩ at Fock-k-shifted frequencies -
                             qubit.xy.update_frequency(ge_if_k)
@@ -345,11 +369,13 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
                                 sideband_pulse_duration_ns=node.parameters.sideband_pulse_duration_ns,
                                 chi_hz=chi_hz,
                                 pair=pair,
+                                qubit=qubit,
+                                max_attempts=node.parameters.cavity_active_cooling_n_repeats,
                             )
-                            if node.parameters.use_active_gef_qubit_reset:
-                                qubit.reset_qubit_active_gef()
-                            else:
+                            if _qubit_reset_type == "thermal":
                                 qubit.xy.wait(2 * qubit.thermalization_time // 4)
+                            else:
+                                qubit.reset(_qubit_reset_type, node.parameters.simulate, log_callable=node.log)
 
                         align()
 
@@ -455,7 +481,7 @@ def update_state(node: QualibrationNode[Parameters, Quam]):
             if tr_key not in pair.transitions:
                 pair.transitions[tr_key] = SidebandTransition()
             pair.transitions[tr_key].RF_frequency = corrected_rf
-            pair.transitions[tr_key].dephasing = res["T2_ramsey_ns"]
+            pair.transitions[tr_key].T2ramsey = res["T2_ramsey_ns"]
             if k == 0:
                 sideband_drive.RF_frequency = corrected_rf
             break

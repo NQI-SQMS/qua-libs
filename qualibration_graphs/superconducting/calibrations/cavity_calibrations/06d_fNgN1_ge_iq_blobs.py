@@ -16,7 +16,7 @@ from qualibration_libs.data import XarrayDataFetcher
 from qualibration_libs.parameters import get_qubits
 from qualibration_libs.runtime import simulate_and_plot
 from quam_builder.architecture.superconducting.qubit_pair.cavity_transmon_pair import SidebandTransition
-from calibration_utils.shared import _get_pair_components
+from calibration_utils.shared import _get_pair_components, fock_prep_kwargs, make_reset_fns, resolve_qubit_reset_type
 from calibration_utils.iq_blobs.analysis import (
     process_raw_dataset,
     fit_raw_data,
@@ -77,12 +77,30 @@ node.machine = Quam.load()
 @node.run_action(skip_if=node.parameters.load_data_id is not None)
 def create_qua_program(node: QualibrationNode[Parameters, Quam]):
     node.namespace["qubits"] = qubits = get_qubits(node)
+
+    # Transmon reset between shots, resolved from reset_type (the deprecated
+    # use_active_gef_qubit_reset still wins when explicitly set, and says so).
+    _qubit_reset_type = resolve_qubit_reset_type(node)
     num_qubits = len(qubits)
 
     k = node.parameters.fock_level
     n_runs = node.parameters.num_shots
 
     pair, pair_qubit, sideband_drive, cav_mode = _get_pair_components(node)
+
+    # Fock-prep filters. All off by default -> the emitted QUA is unchanged; switch one
+    # on and a rejected shot is reset and prepared again (up to max_prep_attempts)
+    # instead of being discarded, so the dataset shape and analysis are untouched.
+    _prep_kwargs = fock_prep_kwargs(node)
+    if any(_prep_kwargs[_k] for _k in ("use_vacuum_filter", "use_ff_filter", "use_parity_filter")):
+        _cav_reset_fn, _qubit_reset_fn = make_reset_fns(node, pair, pair_qubit, cav_mode, sideband_drive)
+
+        def _prep_reset_fn():
+            _cav_reset_fn()
+            _qubit_reset_fn()
+
+    else:
+        _prep_reset_fn = None
 
     # ge IF when Alice has k+1 photons — used for the x180 in the |e⟩ blob
     ge_if_k1 = pair.ge_if_at_fock(pair_qubit, k + 1)
@@ -147,10 +165,13 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
                 for i, qubit in multiplexed_qubits.items():
                     # ── |g, k+1⟩ blob ──────────────────────────────────────
                     if node.parameters.preparation_type == "sideband":
-                        if node.parameters.use_per_step_parity_correction:
-                            pair.fock_prep_qua_pc(k + 1, qubit)
-                        else:
-                            pair.fock_prep_qua(k + 1, qubit)
+                        pair.fock_prep_qua_filtered(
+                            k + 1,
+                            qubit,
+                            mode="retry",
+                            reset_fn=_prep_reset_fn,
+                            **_prep_kwargs,
+                        )
                     else:
                         cav_mode.cavity_mode_drive.play(
                             "displacement",
@@ -180,11 +201,13 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
                             sideband_pulse_duration_ns=node.parameters.sideband_pulse_duration_ns,
                             chi_hz=chi_hz,
                             pair=pair,
+                            qubit=qubit,
+                            max_attempts=node.parameters.cavity_active_cooling_n_repeats,
                         )
-                    if node.parameters.use_active_gef_qubit_reset:
-                        qubit.reset_qubit_active_gef()
-                    else:
+                    if _qubit_reset_type == "thermal":
                         qubit.xy.wait(2 * qubit.thermalization_time // 4)
+                    else:
+                        qubit.reset(_qubit_reset_type, node.parameters.simulate, log_callable=node.log)
                     # Both reset paths above touch only the qubit's own channels, so without this
                     # barrier the preparation below would play on an undelayed cavity (and
                     # sideband) timeline and begin before the qubit reset had finished.
@@ -192,10 +215,13 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
 
                     # ── |e, k+1⟩ blob ──────────────────────────────────────
                     if node.parameters.preparation_type == "sideband":
-                        if node.parameters.use_per_step_parity_correction:
-                            pair.fock_prep_qua_pc(k + 1, qubit)
-                        else:
-                            pair.fock_prep_qua(k + 1, qubit)
+                        pair.fock_prep_qua_filtered(
+                            k + 1,
+                            qubit,
+                            mode="retry",
+                            reset_fn=_prep_reset_fn,
+                            **_prep_kwargs,
+                        )
                     else:
                         cav_mode.cavity_mode_drive.play(
                             "displacement",
@@ -229,11 +255,13 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
                             sideband_pulse_duration_ns=node.parameters.sideband_pulse_duration_ns,
                             chi_hz=chi_hz,
                             pair=pair,
+                            qubit=qubit,
+                            max_attempts=node.parameters.cavity_active_cooling_n_repeats,
                         )
-                    if node.parameters.use_active_gef_qubit_reset:
-                        qubit.reset_qubit_active_gef()
-                    else:
+                    if _qubit_reset_type == "thermal":
                         qubit.xy.wait(2 * qubit.thermalization_time // 4)
+                    else:
+                        qubit.reset(_qubit_reset_type, node.parameters.simulate, log_callable=node.log)
 
                 align()
 
