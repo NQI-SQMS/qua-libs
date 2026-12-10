@@ -39,9 +39,83 @@ The qubit-cavity system targeted by these nodes consists of a superconducting tr
 | 18 | `18_sideband_retuning_graph.py` | Adaptive retuning graph for the sideband transition |
 | 19 | `19_cavity_retuning_graph.py` | Full cavity retuning orchestration graph |
 | 20 | `20_fNgN1_pulse_train.py` | Sideband pulse-train fidelity calibration (Appendix F of arXiv:2503.10623) |
-| 22 | `22_sideband_snap_stark_phase.py` | Parasitic AC-Stark phases a sideband SNAP layer leaves on the Fock levels it does not address (s12, s21) |
+| 21 | `21_fock_prep_parity_diagnostic.py` | Fock preparation via sideband, checked with a parity measurement |
+| 22 | `22_sideband_snap_stark_phase.py` | Parasitic AC-Stark phases a sideband SNAP layer leaves on the Fock levels it does not address (s12, s21). `pulse_variant` selects the flat-top or the gaussian SNAP waveform |
+| 23 | `23_sideband_snap_spectroscopy.py` | Where the gaussian SNAP tone's line sits at its own amplitude → `snap_detuning_hz` |
+| 24 | `24_sideband_snap_amplitude.py` | π amplitude of the gaussian SNAP tone → `snap_amplitude` |
+| 25 | `25_sideband_snap_line_echo.py` | The SNAP line by rotary echo — amplitude-independent, and the one to trust → refines `snap_detuning_hz` |
+| 26 | `26_sideband_snap_tone_graph.py` | Orchestrated bring-up graph for the gaussian SNAP tone on one rung (23 → 24 → 23 → 25 → 25) |
+| 27 | `27_fNgN1_coherence.py` | Driven sideband vacuum-Rabi: one gef trace splits into relaxation `driven_T1`, pure dephasing `driven_Tphi`, the coupling `g`, and a coherence-limited `swap_fidelity` |
+| 28 | `28_cavity_q_switch_spectroscopy.py` | Where the Q-switch pump's cavity→resonator conversion line sits → `q_switch.RF_frequency`. Run twice, around node 29: the pump Stark-pulls its own line |
+| 29 | `29_cavity_q_switch_amplitude.py` | Operating pump amplitude and the quadratic rate coefficient `k` (Γ_qs = k·A²) → `q_switch.amplitude_scale`. Flags clipping / transmon heating as a turnover |
+| 30 | `30_cavity_q_switch_reset_test.py` | Exponential drain at the operating point → `q_switch.reset_time`, `rate_hz`, and the speed-up over the cavity's own decay |
+| 31 | `31_cavity_rpm.py` | Mode thermal population `n_th` by Rabi Population Measurement — a ratio of two Rabi amplitudes, so readout contrast cancels and the sub-percent regime opens up. `rpm_method` picks the sequence (sideband duration / sideband+EF amplitude / number-selective ge amplitude); reports an upper bound when the signal arm is consistent with zero |
+| 32 | `32_cavity_q_switch_bringup_graph.py` | Orchestrated bring-up graph for the Q-switch cavity reset (28 → 29 → 28 → 30) |
+| 33 | `33_fock_prep_fidelity.py` | How good is \|N⟩? A narrow PNRS peak per Fock level, post-selected on the vacuum / feedforward / parity filter chain, with the cumulative pass rates and the per-rung feedforward yield → `delta_f_focka` |
+| 34 | `34_cavity_self_kerr.py` | The mode's self-Kerr `K` — how long a coherent state stays coherent, and the ceiling on SNAP layer depth |
 
-Note: the qubit-side dispersive shift nodes (`07a_dispersive_shift.py`, `07b_dispersive_shift_gef.py`) live in `1Q_calibrations/`, not here — they characterize the GE/GEF qubit transitions themselves rather than a specific cavity mode. The same is true of `1Q_calibrations/08g_readout_clear_pulse_calibration.py`, which calibrates a CLEAR-style readout+active-reset pulse (`qubit.resonator.operations["readout_clear"]`) — an optional prerequisite for `13` (set `readout_pulse_name="readout_clear"`) that shortens effective depletion time and reduces residual-photon dephasing of the parity measurement.
+> **Nodes 28, 29, 30 and 32 live on the `cavity-q-switch` branch, not here.**
+> The Q-switch *enabling layer* is on this branch and is complete: the
+> `q_switch` wiring strategy, the `QSwitchReset` component, and
+> `cavity_mode.reset("q_switch", ...)`. Only the four calibration nodes that
+> drive it are kept separate while the protocol is still being brought up. They
+> are documented below because the mechanism matters for choosing a reset, and
+> because the stored fields they write are already part of the QuAM schema.
+
+### The two cavity reset mechanisms
+
+The library can empty a storage mode two different ways, and they are calibrated by
+different nodes. They are not variants of one protocol.
+
+| | **Sideband cooling** (node 12) | **Q-switch** (nodes 28–30) |
+|---|---|---|
+| Mechanism | Drive `f{n−1}g{n}` to move a photon into the transmon, then wait for its f→e→g decay | Pump a beam-splitter coupling to the lossy readout resonator; the photon leaves through the output line |
+| Rate limit | ≈ Γ_fe/2 — set by the transmon's \|f⟩ lifetime | Γ_qs = 4g_bs²/κ — set by the pump power and the resonator linewidth |
+| Per rung? | Yes: one `sideband_cooling_time` per transition, and the cascade walks n … 1 | No: one rate for the whole mode, and one pulse drains any photon distribution |
+| Scales with photon number? | Yes — total time grows with the highest occupied level | No |
+| Touches the transmon? | Yes — leaves it excited, so a GEF reset is needed afterwards | No |
+| Extra hardware | None (reuses the sideband drive) | A dedicated `q_switch` output line |
+| Stored in | `pair.transitions[...].sideband_cooling_time` | `pair.q_switch` (`QSwitchReset`) |
+
+Once nodes 28–30 have run, `cavity_mode.reset("q_switch", pair=pair, qubit=qubit)` is
+available everywhere, and the cavity nodes accept `cavity_pre_reset_type='q_switch'`.
+
+### The two sideband waveforms
+
+Each sideband transition `f{k}g{k+1}` carries **two** pulses, calibrated separately:
+
+| | waveform | per-rung knob | used for | calibrated by |
+|---|---|---|---|---|
+| regular sideband | flat-top (sin² ramps + square) | **duration** (`pi_flat_top_length_ns`) | ladder π, Fock prep, cooling | 06, 06b, 06c |
+| sideband SNAP | **gaussian**, fixed length | **amplitude** (`snap_amplitude`) | SNAP layers | 23, 24, 25, 22 |
+
+They are parameterised oppositely on purpose. The ladder pulse can take as long as
+each rung needs. A SNAP layer cannot: layers on different rungs have to compose and
+to be playable in parallel, so the tone keeps one length and varies its amplitude
+instead.
+
+The gaussian tone also sits on its own line. It delivers the ladder π's pulse area
+in a different envelope, so it drives harder and AC-Stark-shifts its own transition
+by of order a hundred kHz — `snap_detuning_hz`. A layer played at the ladder line is
+most of a linewidth off.
+
+The tone is created by `quam_builder.builder.superconducting.pulses.add_sideband_pulses`
+(called from `build_quam`), which also solves its length: a gaussian encloses only
+~60 % of the area of a flat-top of the same length and peak, so on a weakly coupled
+sideband the SNAP tone comes out **longer** than the flat-top π, not shorter.
+
+**SNAP tone bring-up order**, per rung (graph `26` runs all but the last two):
+
+```
+23 → 24 → 23 → 25 (N=2) → 25 (N=4) → 25 again, expecting ~0 → 22
+```
+
+The repeat of 23 is not belt-and-braces: node 24 changes the amplitude, and the line
+follows the power. The second pass should find a pull scaled from the first by the
+square of the amplitude ratio, which is the cheapest end-to-end check that the line
+and the amplitude agree through the physics rather than merely being self-consistent.
+
+Note: the qubit-side dispersive shift nodes (`07a_dispersive_shift.py`, `07b_dispersive_shift_gef.py`) live in `1Q_calibrations/`, not here — they characterize the GE/GEF qubit transitions themselves rather than a specific cavity mode.
 
 ### Bring-up order
 
@@ -52,12 +126,16 @@ For a fresh qubit-cavity system:
      ↓
    03, 07          ← coherence characterization
      ↓
-   08 → (1Q: 08g, optional) → 13        ← Wigner tomography pipeline
+   08 → 13             ← Wigner tomography pipeline
      ↓
    10, 11          ← Fock |1⟩ coherence
+     ↓
+   31              ← mode thermal population (run once per mode: alice, bob)
+     ↓
+   28 → 29 → 28 → 30   ← Q-switch reset, if a q_switch line is wired (graph 32)
 ```
 
-Use graphs `16` (cavity bringup), `17` (sideband bringup), `18` (sideband retuning), and `19` (cavity retuning) to automate these sequences.
+Use graphs `16` (cavity bringup), `17` (sideband bringup), `18` (sideband retuning), `19` (cavity retuning), and `32` (Q-switch reset bringup) to automate these sequences.
 
 ---
 
@@ -73,6 +151,11 @@ Each node delegates analysis, plotting, and parameter management to a correspond
 | `cavity_fock1_T1/` | analysis, parameters, plotting | Exponential decay fit for Fock |1⟩ T₁ |
 | `cavity_fock1_T2/` | analysis, parameters, plotting | Exponential-cosine fit for Fock |1⟩ T₂ |
 | `cavity_reset_test/` | analysis, parameters, plotting | Reset fidelity metrics |
+| `cavity_q_switch_common.py` | (single module) | Sequence machinery shared by nodes 28/29/30 — prerequisite checks, the pre-reset / test-state / pump / settle / probe stages, and the P(0) sign convention. One definition, so the three sweeps of the same experiment cannot drift apart |
+| `cavity_q_switch_spectroscopy/` | analysis, parameters, plotting | Lorentzian (or Gaussian) fit to the Q-switch conversion peak in P(0) |
+| `cavity_q_switch_amplitude/` | analysis, parameters, plotting | `P0 = P0_inf(1 − e^{−kA²t})` fit, operating-point choice from the sustained target crossing, and turnover detection by a line fit to the tail |
+| `cavity_q_switch_reset_test/` | analysis, parameters, plotting | Exponential drain fit (Γ_qs, 1/e time) plus the sustained target crossing, with the passive-reference arm and the speed-up |
+| `cavity_rpm/` | analysis, parameters, plotting | Two-arm Rabi amplitude ratio → thermal population, mean photon number, effective temperature, with signed null detection and upper bounds |
 | `displacement_calibration_vacuum/` | analysis, parameters, plotting | Vacuum displacement amplitude calibration |
 | `photon_number_resolved_spectroscopy/` | analysis, parameters, plotting | Per-Fock-level χ mapping |
 | `dispersive_shift/` | analysis, parameters, plotting | χ extraction from qubit spectroscopy |
@@ -93,6 +176,9 @@ Each node delegates analysis, plotting, and parameter management to a correspond
 | `active_gef_reset_test/` | parameters | Active reset verification parameters |
 | `fNgN1_pulse_train/` | analysis, parameters, plotting | Pulse-train fidelity decay fit (Appendix F) |
 | `sideband_snap_stark_phase/` | analysis, parameters, plotting | Test/reference fringe fit for the sideband SNAP parasitic Stark phase |
+| `sideband_snap_spectroscopy/` | analysis, parameters, plotting | Dip fit for the gaussian SNAP tone's line, plus the self-Stark walk in amplitude² |
+| `sideband_snap_amplitude/` | analysis, parameters, plotting | sin² transfer fit pinned at zero amplitude, with a grid seed over a_π |
+| `sideband_snap_line_echo/` | analysis, parameters, plotting | Rotary-echo lobe fit and the write-significance gate |
 
 ---
 
