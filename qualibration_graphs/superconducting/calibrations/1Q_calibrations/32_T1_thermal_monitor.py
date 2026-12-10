@@ -81,6 +81,20 @@ def custom_param(node: QualibrationNode[Parameters, Quam]):
 node.machine = Quam.load()
 
 
+def _start_amplifiers(multiplexed_qubits):
+    """Start the TWPA/JPA pump and initialize the QPU inside the current QUA program.
+
+    `TWPA.initialize()` is memoised per TWPA object for the lifetime of the process,
+    so in a node like this one -- which compiles five programs from a single
+    `node.machine` -- only the first program would carry the pump play and the other
+    four would run with the amplifier off. Drop the memo so every program starts it.
+    """
+    for twpa in node.machine.twpas.values():
+        twpa._initialized_ids.discard(id(twpa))
+    for qubit in multiplexed_qubits.values():
+        node.machine.initialize_qpu(target=qubit)
+
+
 def _rpm_program(qubits, amp_factors, num_qubits, n_avg, ef_op, u, start_from_g: bool):
     """Build a QUA program for one RPM sweep direction."""
     with program() as qua_prog:
@@ -93,8 +107,7 @@ def _rpm_program(qubits, amp_factors, num_qubits, n_avg, ef_op, u, start_from_g:
         state_st = [declare_stream() for _ in range(num_qubits)]
 
         for multiplexed_qubits in qubits.batch():
-            for qubit in multiplexed_qubits.values():
-                node.machine.initialize_qpu(target=qubit)
+            _start_amplifiers(multiplexed_qubits)
 
             with for_(n, 0, n < n_avg, n + 1):
                 save(n, n_st)
@@ -219,8 +232,7 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
             state_st = [declare_stream() for _ in range(num_qubits)]
 
         for multiplexed_qubits in qubits.batch():
-            for qubit in multiplexed_qubits.values():
-                node.machine.initialize_qpu(target=qubit)
+            _start_amplifiers(multiplexed_qubits)
 
             with for_(n, 0, n < n_avg, n + 1):
                 save(n, n_st)
@@ -282,8 +294,7 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
             state_st = [declare_stream() for _ in range(num_qubits)]
 
         for multiplexed_qubits in qubits.batch():
-            for qubit in multiplexed_qubits.values():
-                node.machine.initialize_qpu(target=qubit)
+            _start_amplifiers(multiplexed_qubits)
             align()
 
             # Apply element IF correction once before all averages (compile-time constant)
@@ -355,8 +366,7 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
             state_st = [declare_stream() for _ in range(num_qubits)]
 
         for multiplexed_qubits in qubits.batch():
-            for qubit in multiplexed_qubits.values():
-                node.machine.initialize_qpu(target=qubit)
+            _start_amplifiers(multiplexed_qubits)
             align()
 
             with for_(n, 0, n < n_avg, n + 1):

@@ -75,7 +75,6 @@ with QualibrationGraph.build(
         max_delay_ns=4000,
         delay_step_ns=16,
         num_shots=1000,
-        displacement_scale=0.5,
         use_state_discrimination=True,
         cavity_reset_type="thermal",
     )

@@ -158,6 +158,11 @@ with program() as twpa_pump_off:
         for qubit in qubits:
             machine.set_all_fluxes(flux_point="joint", target=qubit)
     # TWPA off
+    # The sticky `pump` element shares OPX output port 5 with the non-sticky `pump_`
+    # used below, and holds whatever level it was last left at (e.g. by
+    # initialize_qpu() when twpa.initialization is True, or by twpa_manual_tune).
+    # Zero it explicitly so "pump off" really is pump off.
+    ramp_to_zero(twpa.pump.name)
     with for_(n, 0, n < n_avg, n + 1):
         save(n, n_st)
         with for_(*from_array(dp, dfps)):
@@ -204,12 +209,20 @@ with program() as twpa_pump_on:
     if hasattr(machine, "set_all_fluxes"):
         for qubit in qubits:
             machine.set_all_fluxes(flux_point="joint", target=qubit)
+    # Zero the sticky `pump` element: it shares port 5 with `pump_`, so any level it
+    # still holds would add an uncontrolled offset on top of the swept pump power.
+    ramp_to_zero(twpa.pump.name)
     with for_(n, 0, n < n_avg, n + 1):
         save(n, n_st)
         with for_(*from_array(dp, dfps)):
-            update_frequency(twpa.pump.name, dp + twpa.pump.intermediate_frequency)
+            # Use the NON-STICKY pump element (`pump_`), per this node's docstring.
+            # The sticky `pump` element holds its level between pulses and each new
+            # play ADDS to it, so sweeping amplitude_scale on it accumulates across
+            # every iteration and rails the pump almost immediately -- the swept
+            # power axis then means nothing.
+            update_frequency(twpa.pump_.name, dp + twpa.pump_.intermediate_frequency)
             with for_each_(da, daps):
-                twpa.pump.play("pump", amplitude_scale=da, duration=pump_duration)
+                twpa.pump_.play("pump", amplitude_scale=da, duration=pump_duration)
                 wait(250)  # 1000/4 wait 1us for pump to settle before readout
                 # measure readout responses around readout resonators with pump
                 with for_(*from_array(df, dfs)):
@@ -270,8 +283,11 @@ elif node.parameters.load_data_id is None:
         "freq": xr.DataArray(dfs),
     }
 
+    # NOTE: this first execution is the PUMP-OFF reference. It previously ran
+    # `twpa_pump_on` by mistake, which made Gain/dSNR a difference between two
+    # identical pump-on measurements -- i.e. pure run-to-run noise centred on zero.
     with qm_session(qmm, config, timeout=node.parameters.timeout) as qm:
-        job = qm.execute(twpa_pump_on)
+        job = qm.execute(twpa_pump_off)
         data_fetcher = XarrayDataFetcher(job, node.namespace["sweep_axes"])
         for dataset in data_fetcher:
             progress_counter(
