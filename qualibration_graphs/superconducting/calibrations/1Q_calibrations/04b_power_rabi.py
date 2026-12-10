@@ -233,6 +233,36 @@ def plot_data(node: QualibrationNode[Parameters, Quam]):
     }
 
 
+def _seed_selective_x180(q, new_x180_amp) -> None:
+    """Seed ``selective_x180``'s amplitude from ``x180``, but never overwrite a measurement.
+
+    ``selective_x180`` is ~100x longer than ``x180``, so ``x180_amp / 100`` looks like the
+    amplitude that makes a pi.  It is only an area estimate, and the number that actually
+    makes a pi is measured by the dedicated selective power-Rabi node.  On this system the
+    estimate overshoots by ~1.9x, so writing it over a measured value turns the
+    number-selective probe into a ~2pi pulse: it leaves the transmon in |g> and every
+    photon-number measurement built on it silently reads "empty".  That is exactly what
+    happened on 2026-11-02 — run #514 pushed 0.0011866 -> 0.0023709 and killed the cavity
+    reset test's selective probe until #557 re-measured it.
+
+    The measured amplitude also does not track x180: #489 (2026-10-31) and #557
+    (2026-11-03) measured 0.0011866 and 0.0011878, 0.1% apart, across an x180 move of
+    +4.1%.  So rescaling it by x180's change is wrong too, and the correct action for a
+    pulse that already has a calibrated amplitude is to leave it alone.  The estimate is
+    therefore only a seed, written when there is no usable value yet.
+    """
+    if "selective_x180" not in q.xy.operations:
+        return
+    try:
+        sel = q.xy.operations["selective_x180"]
+        current = sel.amplitude
+        if current is not None and float(current) > 0:
+            return  # already calibrated (or seeded) — the selective power-Rabi node owns it
+        sel.amplitude = float(new_x180_amp) / 100
+    except (ValueError, KeyError, AttributeError, TypeError):
+        pass  # amplitude may be a reference, or the op may be malformed; leave it alone
+
+
 # %% {Update_state}
 @node.run_action(skip_if=node.parameters.simulate)
 def update_state(node: QualibrationNode[Parameters, Quam]):
@@ -415,11 +445,7 @@ def update_state(node: QualibrationNode[Parameters, Quam]):
                                         ef_op.amplitude = new_amp
                                 except (ValueError, KeyError, AttributeError):
                                     pass
-                            if "selective_x180" in q.xy.operations:
-                                try:
-                                    q.xy.operations["selective_x180"].amplitude = new_amp / 100
-                                except (ValueError, KeyError, AttributeError):
-                                    pass
+                            _seed_selective_x180(q, new_amp)
                         fit_result["corrective_action"] = int(PowerRabiCorrectiveAction.INCREASE_AMPLITUDE)
                         fit_result["action_magnitude"] = new_amp
                         node.log(
@@ -447,11 +473,7 @@ def update_state(node: QualibrationNode[Parameters, Quam]):
                                         ef_op.amplitude = new_amp
                                 except (ValueError, KeyError, AttributeError):
                                     pass
-                            if "selective_x180" in q.xy.operations:
-                                try:
-                                    q.xy.operations["selective_x180"].amplitude = new_amp / 100
-                                except (ValueError, KeyError, AttributeError):
-                                    pass
+                            _seed_selective_x180(q, new_amp)
                         fit_result["corrective_action"] = int(PowerRabiCorrectiveAction.INCREASE_AMPLITUDE)
                         fit_result["action_magnitude"] = new_amp
                         node.log(
@@ -476,11 +498,7 @@ def update_state(node: QualibrationNode[Parameters, Quam]):
                                     ef_op.amplitude = new_amp
                             except (ValueError, KeyError, AttributeError):
                                 pass
-                        if "selective_x180" in q.xy.operations:
-                            try:
-                                q.xy.operations["selective_x180"].amplitude = new_amp / 100
-                            except (ValueError, KeyError, AttributeError):
-                                pass
+                        _seed_selective_x180(q, new_amp)
                     fit_result["corrective_action"] = int(PowerRabiCorrectiveAction.REDUCE_AMPLITUDE)
                     fit_result["action_magnitude"] = new_amp
                     node.log(
@@ -501,11 +519,7 @@ def update_state(node: QualibrationNode[Parameters, Quam]):
                                     ef_op.amplitude = safe_amp
                             except (ValueError, KeyError, AttributeError):
                                 pass
-                        if "selective_x180" in q.xy.operations:
-                            try:
-                                q.xy.operations["selective_x180"].amplitude = safe_amp / 100
-                            except (ValueError, KeyError, AttributeError):
-                                pass
+                        _seed_selective_x180(q, safe_amp)
 
             # ── Normal update (non-adaptive, or adaptive SUCCESS) ────────────────
             else:
@@ -570,11 +584,7 @@ def update_state(node: QualibrationNode[Parameters, Quam]):
                                     ef_op.amplitude = safe_amp
                             except (ValueError, KeyError, AttributeError):
                                 pass
-                        if "selective_x180" in q.xy.operations:
-                            try:
-                                q.xy.operations["selective_x180"].amplitude = safe_amp / 100
-                            except (ValueError, KeyError, AttributeError):
-                                pass
+                        _seed_selective_x180(q, safe_amp)
                     # Save the pulse length used in this run, but only if not a reference
                     pulse_len = fit_result.get("pulse_length_ns", float("nan"))
                     if np.isfinite(pulse_len):
