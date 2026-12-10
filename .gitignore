@@ -10,3 +10,24 @@ tempCodeRunnerFile.python
 **/calibration_data
 **/quam_config/quam_state
 .rb_cache/
+
+# Live QUAM state: per-setup device parameters, never version-controlled.
+# The running config points at this via quam_config; it is machine state,
+# not source, and it carries measured calibration values.
+state.json
+wiring.json
+**/state.json
+**/wiring.json
+
+# Notebook outputs carry measured device values (frequencies, T1, readout
+# amplitudes). Outputs are stripped before commit; see .gitattributes.
+
+# Editor / assistant local settings
+.vscode/
+**/.claude/settings.local.json
+
+# Scratch and backup files
+debug.log
+*.bak
+*.bak_*
+nul

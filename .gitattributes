@@ -1,0 +1,41 @@
+# Line endings
+#
+# Git stores text with LF and converts on checkout per each developer's
+# core.autocrlf. Declaring `text=auto` here makes that behaviour a property of
+# the repository rather than of whoever happens to clone it, so a Windows
+# checkout and a Linux checkout no longer produce spurious whole-file diffs.
+#
+# Before this file existed, some blobs were committed with CRLF and others with
+# LF, which is why physics diffs carried hundreds of line-ending-only changes.
+* text=auto
+
+# Keep shell scripts LF regardless of platform: CRLF breaks the shebang.
+*.sh text eol=lf
+# Git hooks are executed as scripts and have no extension.
+tools/hooks/pre-commit text eol=lf
+
+# Binary / non-diffable assets
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.pdf binary
+*.npz binary
+*.npy binary
+*.h5  binary
+
+# Jupyter notebooks
+#
+# Notebook outputs on this project carry measured device values (qubit
+# frequencies, T1, readout amplitudes) and must not be committed. Outputs were
+# previously pushed to a public remote in this repository's history.
+#
+# Diffing notebooks as text is still useful, so they stay `text`. Stripping is
+# enforced by the pre-commit hook in tools/hooks/pre-commit, which has to be
+# installed once per clone:
+#
+#     git config core.hooksPath tools/hooks
+#
+# There is deliberately no `filter=` entry here: a filter that points at a tool
+# which is not installed makes every checkout fail noisily.
+*.ipynb text

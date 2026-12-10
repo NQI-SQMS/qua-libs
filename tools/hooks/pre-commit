@@ -1,0 +1,56 @@
+#!/bin/sh
+#
+# Block commits that would record notebook outputs or a live QUAM state.
+#
+# Install once per clone:
+#     git config core.hooksPath tools/hooks
+#
+# Both checks exist because this repository's public history already contains
+# measured device values that had to be rewritten out of it.
+
+set -e
+
+fail=0
+
+# 1. Notebook outputs ------------------------------------------------------
+notebooks=$(git diff --cached --name-only --diff-filter=ACM -- '*.ipynb')
+if [ -n "$notebooks" ]; then
+    # Check the staged content, not the working tree: they can differ.
+    tmpdir=$(mktemp -d)
+    staged=""
+    for nb in $notebooks; do
+        dest="$tmpdir/$(echo "$nb" | tr '/' '_')"
+        git show ":$nb" > "$dest"
+        staged="$staged $dest"
+    done
+
+    if command -v python >/dev/null 2>&1; then
+        py=python
+    elif command -v python3 >/dev/null 2>&1; then
+        py=python3
+    else
+        echo "pre-commit: no python found; cannot verify notebook outputs." >&2
+        rm -rf "$tmpdir"
+        exit 1
+    fi
+
+    if ! $py tools/hooks/strip_notebook_outputs.py --check $staged; then
+        fail=1
+    fi
+    rm -rf "$tmpdir"
+fi
+
+# 2. Live QUAM state -------------------------------------------------------
+# .gitignore covers these, but `git add -f` and submodule merges get around it.
+state=$(git diff --cached --name-only --diff-filter=ACM \
+        | grep -E '(^|/)(state|wiring)\.json$' || true)
+if [ -n "$state" ]; then
+    echo "Refusing the commit: live QUAM state is being committed." >&2
+    echo "$state" | sed 's/^/  /' >&2
+    echo "" >&2
+    echo "These files hold measured device parameters for a specific setup." >&2
+    echo "Unstage them with: git restore --staged <path>" >&2
+    fail=1
+fi
+
+exit $fail
