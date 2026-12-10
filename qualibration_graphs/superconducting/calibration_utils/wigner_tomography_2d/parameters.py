@@ -106,10 +106,7 @@ class NodeSpecificParameters(RunnableParameters):
 
     readout_pulse_name: str = "readout"
     """Name of the resonator readout operation used for every measurement in this
-    node (the herald readout and the final parity readout). Set to 'readout_clear'
-    once a CLEAR-style readout-reset pulse has been calibrated (see
-    08g_readout_clear_pulse_calibration) to shorten effective depletion time and
-    reduce residual-photon dephasing of the parity measurement."""
+    node (the herald readout and the final parity readout)."""
 
     wigner_range: float = 0.0
     """Half-range of the Wigner function plot in photon units.
@@ -118,7 +115,15 @@ class NodeSpecificParameters(RunnableParameters):
     n_grid: int = 101
     """Grid resolution for the reconstructed Wigner function heatmap."""
 
-    cavity_reset_type: Literal["thermal", "active_sideband", "active_sideband_v2"] = "thermal"
+    cavity_reset_type: Literal[
+        "thermal",
+        "sideband_cooling",
+        "sideband_cooling_gef",
+        "sideband_feedforward",
+        # deprecated spellings, kept so saved runs still load
+        "active_sideband",
+        "active_sideband_v2",
+    ] = "thermal"
     """How to reset the cavity between shots.
     'thermal'           - wait thermalization_time_factor × T1.
     'active_sideband'   - cascade sideband pi-pulses to actively remove photons.
@@ -171,20 +176,37 @@ class NodeSpecificParameters(RunnableParameters):
     whole-chain correction strategies at the same granularity. Default False
     preserves the current 'sfo'/'sfp' behaviour and saved-data format exactly."""
 
-    use_active_gef_qubit_reset: bool = True
-    """[sfp / sfp_pf only] Use qubit.reset_qubit_active_gef() instead of the
-    standard qubit.reset() between shots.  This is strongly recommended for SFP
-    because sideband operations can leave the qubit in |f⟩; a standard g/e active
-    reset cannot handle leakage and may flip |f⟩ → |e⟩ rather than |g⟩.
-    Set False only if gef_centers has not been calibrated (node 15)."""
+    reset_type: Optional[Literal["thermal", "active", "active_gef"]] = None
+    """Transmon reset between shots. ``None`` (default) lets the node choose from
+    ``fock_prep_protocol``: "active_gef" for 'sfp'/'sfp_pf', whose sideband prep can
+    strand the transmon in |f>, and "thermal" for 'sfo', which cannot. Set a value to
+    override that policy."""
+
+    use_active_gef_qubit_reset: Optional[bool] = None
+    """DEPRECATED -- use ``reset_type`` instead; this is kept so saved runs still load.
+
+    It predates ``reset_type`` gaining the ``"active_gef"`` value and does exactly the
+    same thing (``qubit.reset("active_gef")`` dispatches to the very method this flag
+    called), so the two were redundant and this one silently won.
+
+    ``None`` (default) defers to ``reset_type``. ``True`` forces "active_gef" and
+    ``False`` forces "thermal", both overriding ``reset_type`` and logging that they did.
+    """
 
     cavity_active_cooling_fock_n: int = 1
-    """Starting Fock level for active sideband cavity reset (only used when
-    cavity_reset_type='active_sideband' or 'active_sideband_v2')."""
+    """Highest photon number any cavity reset has to clear.
+
+    Active sideband resets walk the ladder down from this level.  The **thermal** reset
+    uses it too: clearing |n> by passive decay needs ``(factor + ln n) x T1``, not
+    ``factor x T1``, because what survives the cascade is its last photon, which decays
+    at the bare rate.  Leaving this at 1 reproduces the old single-photon wait exactly.
+
+    Set it to the largest photon number the sequence actually populates -- e.g. a
+    spectroscopy that prepares |k> and then drives f{k}g{k+1} ends at |k+1>."""
 
     cavity_active_cooling_n_repeats: int = 3
-    """Number of (GEF-reset → f0g1-π → GEF-reset) cycles per Fock level.
-    Only used when cavity_reset_type='active_sideband_v2'."""
+    """(GEF-reset -> f0g1-pi -> GEF-reset) cycles per level for 'sideband_cooling_gef';
+    reused as ``max_attempts`` for 'sideband_feedforward'."""
 
     sideband_pulse_duration_ns: Optional[int] = None
     """Override sideband pulse flat-top duration [ns] for active cavity reset.

@@ -440,10 +440,16 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
                                 fock_n=node.parameters.cavity_active_cooling_fock_n,
                                 sideband_pulse_duration_ns=node.parameters.sideband_pulse_duration_ns,
                             )
-                            if node.parameters.cavity_reset_type == "active_sideband_v2":
+                            if node.parameters.cavity_reset_type in ("sideband_cooling_gef", "active_sideband_v2"):
                                 _cavity_reset_kwargs.update(
                                     qubit=qubit,
                                     n_repeats=node.parameters.cavity_active_cooling_n_repeats,
+                                )
+                            if node.parameters.cavity_reset_type == "sideband_feedforward":
+                                _cavity_reset_kwargs.update(
+                                    qubit=qubit,
+                                    pair=pair,
+                                    max_attempts=node.parameters.cavity_active_cooling_n_repeats,
                                 )
                             cavity_mode.reset(
                                 node.parameters.cavity_reset_type,
@@ -499,7 +505,7 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
                             fock_n=node.parameters.cavity_active_cooling_fock_n,
                             sideband_pulse_duration_ns=node.parameters.sideband_pulse_duration_ns,
                         )
-                        if node.parameters.cavity_reset_type == "active_sideband_v2":
+                        if node.parameters.cavity_reset_type in ("sideband_cooling_gef", "active_sideband_v2"):
                             _cavity_reset_kwargs.update(
                                 qubit=qubit,
                                 n_repeats=node.parameters.cavity_active_cooling_n_repeats,

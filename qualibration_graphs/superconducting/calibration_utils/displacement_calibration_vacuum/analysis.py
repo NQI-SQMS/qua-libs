@@ -37,6 +37,61 @@ from calibration_utils.shared import apply_confusion_matrix_correction
 
 
 def apply_confusion_correction_to_dataset(ds, node):
+    """Apply the ge confusion-matrix correction, but only when the run asked for it.
+
+    This used to call the correction unconditionally, ignoring
+    ``node.parameters.use_confusion_matrix_correction`` entirely. The parameter is declared with a default
+    of ``False`` and documented in ``parameters.py``, and three other nodes in this folder
+    (``cavity_reset_test``, ``fNgN1_pulse_train``, ``sideband_snap_stark_phase``) already guard the call
+    this way; node 02 was the one that did not, so the flag did nothing here.
+
+    The symptom was a population above 1. ``p_true = cm_inv @ [1 - p, p]`` is an unbounded linear map, so
+    with this device's stored matrix ``[[0.917, 0.12625], [0.083, 0.87375]]`` it sends 1.00 to **1.1597**.
+    Run ``#283`` of 2026-10-09 set ``use_confusion_matrix_correction = False`` and its saved figure still
+    shows six points on a flat shelf at 1.160, which is that number. A probability cannot exceed 1, and the
+    shelf is the clipped peak of ``process_raw_dataset`` rescaled by a correction nobody requested.
+
+    The correction itself is not wrong; applying it unasked is. Note also that in the ``subtract_baseline``
+    path the signal has *already* been normalised so that the points nearest zero amplitude sit at 1, so a
+    readout correction on top of that normalisation is correcting a quantity that was defined to be 1
+    rather than a measured probability. That is why the shelf lands above unity rather than below it.
+
+    Because the map is linear in the fitted quantity, this changes ``amplitude`` and ``offset`` and leaves
+    ``sigma`` untouched: a Gaussian ``a exp(-(x/s)^2) + c`` under ``y -> alpha y + beta`` is
+    ``(alpha a) exp(-(x/s)^2) + (alpha c + beta)``, same ``s``. So the displacement scale this node writes,
+    and every coverage number derived from it, are unaffected.
+    """
+    if not getattr(node.parameters, "use_confusion_matrix_correction", False):
+        return ds
+
+    # The correction inverts the readout response, so its input must be a measured probability: a number
+    # the readout could actually have produced. On this device that range is [0.083, 0.874], the readings a
+    # perfectly prepared |g> and |e> give, and inside it the inversion round-trips exactly.
+    #
+    # The subtract_baseline path does not produce such a number. process_raw_dataset divides the
+    # baseline-subtracted signal by its own value near zero amplitude, so the peak is 1 **by construction**.
+    # That normalisation has already absorbed the readout contrast, and correcting it afterwards removes the
+    # same contrast a second time. 1.0 is outside what the readout can give, so the inversion answers 1.1597,
+    # which is not a failure of the correction: it is the correction saying no true population produces that
+    # reading. Clamping the result would hide that, which is why this refuses instead.
+    #
+    # The single-sequence path is different and is left alone. There `state` is an average of per-shot 0/1
+    # outcomes, a genuine measured probability, and the correction is exactly the right thing to do to it.
+    if getattr(node.parameters, "subtract_baseline", False):
+        msg = (
+            "refusing the ge confusion-matrix correction: subtract_baseline normalises the signal by its "
+            "own peak, so what would be corrected is a normalised signal and not a measured probability. "
+            "The readout can only produce populations in roughly [0.08, 0.87] on this device; correcting a "
+            "quantity defined to be 1 at its peak returns about 1.16, which is unphysical. Use "
+            "subtract_baseline=False if the correction is wanted, or leave it off."
+        )
+        log = getattr(node, "log", None)
+        if callable(log):
+            log(msg)
+        else:
+            logging.getLogger(__name__).warning(msg)
+        return ds
+
     return apply_confusion_matrix_correction(ds, node.namespace["qubits"])
 
 

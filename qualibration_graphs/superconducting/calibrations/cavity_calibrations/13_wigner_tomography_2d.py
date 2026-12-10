@@ -17,6 +17,7 @@ from calibration_utils.shared import (
     _get_cavity_mode,
     _get_pair_components,
     apply_confusion_matrix_correction,
+    resolve_qubit_reset_type,
 )
 from calibration_utils.wigner_tomography_2d import (
     Parameters,
@@ -222,21 +223,22 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
 
     def _do_cavity_reset():
         """Emit QUA cavity reset instructions (inline helper, avoids duplication)."""
-        if node.parameters.cavity_reset_type == "active_sideband":
+        if node.parameters.cavity_reset_type in ("sideband_cooling", "active_sideband"):
             cavity_mode.reset(
-                "active_sideband",
+                "sideband_cooling",
                 node.parameters.simulate,
                 log_callable=node.log,
                 sideband_drive=sb_drive,
+                qubit=qubit,
                 qubit_thermalization_time=qubit.thermalization_time,
                 fock_n=node.parameters.cavity_active_cooling_fock_n,
                 sideband_pulse_duration_ns=node.parameters.sideband_pulse_duration_ns,
                 chi_hz=chi_hz,
                 pair=pair,
             )
-        elif node.parameters.cavity_reset_type == "active_sideband_v2":
+        elif node.parameters.cavity_reset_type in ("sideband_cooling_gef", "active_sideband_v2"):
             cavity_mode.reset(
-                "active_sideband_v2",
+                "sideband_cooling_gef",
                 node.parameters.simulate,
                 log_callable=node.log,
                 sideband_drive=sb_drive,
@@ -248,24 +250,34 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
                 pair=pair,
                 n_repeats=node.parameters.cavity_active_cooling_n_repeats,
             )
+        elif node.parameters.cavity_reset_type == "sideband_feedforward":
+            cavity_mode.reset(
+                "sideband_feedforward",
+                node.parameters.simulate,
+                log_callable=node.log,
+                sideband_drive=sb_drive,
+                qubit=qubit,
+                pair=pair,
+                fock_n=node.parameters.cavity_active_cooling_fock_n,
+                max_attempts=node.parameters.cavity_active_cooling_n_repeats,
+            )
         else:
             cavity_mode.cavity_mode_drive.wait(therm_clk)
 
-    def _do_qubit_reset():
-        """Emit QUA qubit reset instructions.
+    # SFP/SFP+PF route through |f⟩, where leakage is invisible to a thermal or ge-only
+    # reset; SFO does not. That policy is the default here, and an explicit reset_type
+    # (or the deprecated use_active_gef_qubit_reset) overrides it.
+    _qubit_reset_type = resolve_qubit_reset_type(
+        node, default="active_gef" if protocol != "sfo" else "thermal"
+    )
 
-        For SFP/SFP+PF protocols, uses reset_qubit_active_gef() which handles
-        leakage to |f⟩ — critical because sideband operations can strand the
-        qubit outside the ge subspace.  Falls back to standard reset for SFO.
-        """
-        if protocol != "sfo" and node.parameters.use_active_gef_qubit_reset:
-            qubit.reset_qubit_active_gef()
-        else:
-            qubit.reset(
-                node.parameters.reset_type,
-                node.parameters.simulate,
-                log_callable=node.log,
-            )
+    def _do_qubit_reset():
+        """Emit QUA qubit reset instructions."""
+        qubit.reset(
+            _qubit_reset_type,
+            node.parameters.simulate,
+            log_callable=node.log,
+        )
 
     def _build_program(polarity: int):
         with program() as prog:
