@@ -44,20 +44,46 @@ class NodeSpecificParameters(RunnableParameters):
     """[fock_prep_protocol='sfp' only] Hard cutoff on feedforward attempts per
     sideband step."""
 
-    use_active_gef_qubit_reset: bool = True
-    """Use qubit.reset_qubit_active_gef() instead of the standard qubit.reset()
-    between shots. Recommended whenever sideband operations can leave the
-    qubit in |f>."""
+    reset_type: Literal["thermal", "active", "active_gef"] = "active_gef"
+    """Transmon reset between shots. Defaults to "active_gef" here because this node's
+    sequence routes through |f>, which a thermal or ge-only reset cannot clear."""
 
-    cavity_reset_type: Literal["thermal", "active_sideband", "active_sideband_v2"] = "thermal"
+    use_active_gef_qubit_reset: Optional[bool] = None
+    """DEPRECATED -- use ``reset_type`` instead; this is kept so saved runs still load.
+
+    It predates ``reset_type`` gaining the ``"active_gef"`` value and does exactly the
+    same thing (``qubit.reset("active_gef")`` dispatches to the very method this flag
+    called), so the two were redundant and this one silently won.
+
+    ``None`` (default) defers to ``reset_type``. ``True`` forces "active_gef" and
+    ``False`` forces "thermal", both overriding ``reset_type`` and logging that they did.
+    """
+
+    cavity_reset_type: Literal[
+        "thermal",
+        "sideband_cooling",
+        "sideband_cooling_gef",
+        "sideband_feedforward",
+        # deprecated spellings, kept so saved runs still load
+        "active_sideband",
+        "active_sideband_v2",
+    ] = "thermal"
     """How to reset the cavity between shots."""
 
     cavity_active_cooling_fock_n: int = 1
-    """Starting Fock level for active sideband cavity reset."""
+    """Highest photon number any cavity reset has to clear.
+
+    Active sideband resets walk the ladder down from this level.  The **thermal** reset
+    uses it too: clearing |n> by passive decay needs ``(factor + ln n) x T1``, not
+    ``factor x T1``, because what survives the cascade is its last photon, which decays
+    at the bare rate.  Leaving this at 1 reproduces the old single-photon wait exactly.
+
+    Set it to the largest photon number the sequence actually populates -- e.g. a
+    spectroscopy that prepares |k> and then drives f{k}g{k+1} ends at |k+1>."""
 
     cavity_active_cooling_n_repeats: int = 3
-    """Number of (GEF-reset -> f0g1-pi -> GEF-reset) cycles per Fock level,
-    only used when cavity_reset_type='active_sideband_v2'."""
+    """(GEF-reset -> f0g1-pi -> GEF-reset) cycles per level for 'sideband_cooling_gef';
+    reused as ``max_attempts`` for 'sideband_feedforward'."""
 
     sideband_pulse_duration_ns: Optional[int] = None
     """Override sideband pulse flat-top duration [ns] for active cavity reset."""

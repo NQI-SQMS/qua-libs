@@ -11,7 +11,7 @@ from qualang_tools.multi_user import qm_session
 from qualang_tools.results import progress_counter
 
 from qualibrate import QualibrationNode
-from calibration_utils.shared import _get_pair_components, run_until_converged
+from calibration_utils.shared import _get_pair_components, run_until_converged, resolve_qubit_reset_type
 from calibration_utils.fock_prep_parity_diagnostic import (
     Parameters,
     process_results,
@@ -80,6 +80,10 @@ node.machine = Quam.load()
 @node.run_action(skip_if=node.parameters.load_data_id is not None)
 def create_qua_program(node: QualibrationNode[Parameters, Quam]):
     node.namespace["qubits"] = qubits = get_qubits(node)
+
+    # Transmon reset between shots, resolved from reset_type (the deprecated
+    # use_active_gef_qubit_reset still wins when explicitly set, and says so).
+    _qubit_reset_type = resolve_qubit_reset_type(node)
     qubit_list = list(qubits)
     if len(qubit_list) != 1:
         raise ValueError(
@@ -117,17 +121,18 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
     n_avg = node.parameters.num_shots
 
     def _do_cavity_reset():
-        if node.parameters.cavity_reset_type == "active_sideband":
+        if node.parameters.cavity_reset_type in ("sideband_cooling", "active_sideband"):
             cavity_mode.reset(
-                "active_sideband", node.parameters.simulate, log_callable=node.log,
-                sideband_drive=sb_drive, qubit_thermalization_time=qubit.thermalization_time,
+                "sideband_cooling", node.parameters.simulate, log_callable=node.log,
+                sideband_drive=sb_drive, qubit=qubit,
+                qubit_thermalization_time=qubit.thermalization_time,
                 fock_n=node.parameters.cavity_active_cooling_fock_n,
                 sideband_pulse_duration_ns=node.parameters.sideband_pulse_duration_ns,
                 chi_hz=chi_hz, pair=pair,
             )
-        elif node.parameters.cavity_reset_type == "active_sideband_v2":
+        elif node.parameters.cavity_reset_type in ("sideband_cooling_gef", "active_sideband_v2"):
             cavity_mode.reset(
-                "active_sideband_v2", node.parameters.simulate, log_callable=node.log,
+                "sideband_cooling_gef", node.parameters.simulate, log_callable=node.log,
                 sideband_drive=sb_drive, qubit=qubit,
                 qubit_thermalization_time=qubit.thermalization_time,
                 fock_n=node.parameters.cavity_active_cooling_fock_n,
@@ -135,14 +140,18 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
                 chi_hz=chi_hz, pair=pair,
                 n_repeats=node.parameters.cavity_active_cooling_n_repeats,
             )
+        elif node.parameters.cavity_reset_type == "sideband_feedforward":
+            cavity_mode.reset(
+                "sideband_feedforward", node.parameters.simulate, log_callable=node.log,
+                sideband_drive=sb_drive, qubit=qubit, pair=pair,
+                fock_n=node.parameters.cavity_active_cooling_fock_n,
+                max_attempts=node.parameters.cavity_active_cooling_n_repeats,
+            )
         else:
             cavity_mode.cavity_mode_drive.wait(therm_clk)
 
     def _do_qubit_reset():
-        if node.parameters.use_active_gef_qubit_reset:
-            qubit.reset_qubit_active_gef()
-        else:
-            qubit.reset(node.parameters.reset_type, node.parameters.simulate, log_callable=node.log)
+        qubit.reset(_qubit_reset_type, node.parameters.simulate, log_callable=node.log)
 
     with program() as prog:
         n = declare(int)

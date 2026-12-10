@@ -180,10 +180,16 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
                             chi_hz=chi_hz,
                             pair=pair,
                         )
-                        if node.parameters.cavity_reset_type == "active_sideband_v2":
+                        if node.parameters.cavity_reset_type in ("sideband_cooling_gef", "active_sideband_v2"):
                             _cavity_reset_kwargs.update(
                                 qubit=qubit,
                                 n_repeats=node.parameters.cavity_active_cooling_n_repeats,
+                            )
+                        if node.parameters.cavity_reset_type == "sideband_feedforward":
+                            _cavity_reset_kwargs.update(
+                                qubit=qubit,
+                                pair=pair,
+                                max_attempts=node.parameters.cavity_active_cooling_n_repeats,
                             )
                         cavity_mode.reset(
                             node.parameters.cavity_reset_type,
@@ -200,6 +206,12 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
                             target_if_0 = int(sideband_drive.intermediate_frequency) + int(sb_rf_0 - sideband_drive.RF_frequency)
                             tr_0 = pair.transitions.get("f0g1")
                             flat_top_clk_0 = (tr_0.pi_flat_top_length_ns // 4) if (tr_0 and tr_0.pi_flat_top_length_ns) else None
+
+                            # Global barrier: a thermal cavity reset queues its wait on
+                            # the CAVITY's channels, which the partial align below does
+                            # not name — without this the superposition is written into
+                            # a cavity that has only had the qubit's wait to decay.
+                            align()
 
                             # -- 2a. Create cavity superposition (|0>+|1>)/sqrt(2) --
                             # ge pi/2 -> ef pi -> f0g1 pi  [opening arm of sideband Ramsey]

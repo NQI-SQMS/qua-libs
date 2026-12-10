@@ -15,6 +15,8 @@ from qualang_tools.units import unit
 from qualibrate import QualibrationNode
 from calibration_utils.shared import (
     apply_confusion_matrix_correction,
+    fock_prep_kwargs,
+    make_reset_fns,
     _get_cavity_mode,
     _get_pair,
 )
@@ -97,7 +99,13 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
     num_qubits = len(qubits)
 
     n_avg = node.parameters.num_shots
-    idle_times = get_idle_times_in_clock_cycles(node.parameters)  # clock cycles (4 ns each)
+    # get_idle_times_in_clock_cycles returns clock cycles for the PER-REPEAT wait.
+    # delay_repeats multiplies the effective time: total = delay_repeats x t_per_rep.
+    # So min/max_wait_time_in_ns define the per-repeat range, and the full sweep spans
+    # [min, delay_repeats x max] ns total.  Same convention as node 03.
+    delay_repeats = max(int(node.parameters.delay_repeats), 1)
+    idle_times = get_idle_times_in_clock_cycles(node.parameters)  # per-repeat clock cycles
+    t_actual_ns = (idle_times * 4 * delay_repeats).astype(int)   # total time, the x-axis
 
     cavity_mode = _get_cavity_mode(node)
     pair = _get_pair(node)
@@ -109,6 +117,22 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
     if pair is not None:
         sideband_drive = getattr(pair, "sideband_drive", None)
         chi_hz = float(pair.chi) if getattr(pair, "chi", None) is not None else 0.0
+    # Fock-prep filters. All off by default -> the emitted QUA is unchanged. Worth
+    # turning on here in particular: a preparation that silently failed puts the cavity
+    # in |0>, which this node cannot distinguish from a photon that decayed instantly,
+    # so it reads back as a shorter T1 rather than as an error.
+    _prep_kwargs = fock_prep_kwargs(node)
+    if any(_prep_kwargs[_k] for _k in ("use_vacuum_filter", "use_ff_filter", "use_parity_filter")):
+        _pair_qubit = node.machine.qubits[pair.qubit_name]
+        _cav_reset_fn, _qubit_reset_fn = make_reset_fns(node, pair, _pair_qubit, cavity_mode, sideband_drive)
+
+        def _prep_reset_fn():
+            _cav_reset_fn()
+            _qubit_reset_fn()
+
+    else:
+        _prep_reset_fn = None
+
     if prep_method == "sideband" and sideband_drive is None:
         raise ValueError(
             "No sideband_drive found in the CavityTransmonPair. "
@@ -147,7 +171,7 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
     node.namespace["sweep_axes"] = {
         "qubit": xr.DataArray(qubits.get_names()),
         "idle_time": xr.DataArray(
-            4 * idle_times, attrs={"long_name": "idle time", "units": "ns"}
+            t_actual_ns, attrs={"long_name": "idle time", "units": "ns"}
         ),
     }
 
@@ -181,10 +205,16 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
                             chi_hz=chi_hz,
                             pair=pair,
                         )
-                        if node.parameters.cavity_reset_type == "active_sideband_v2":
+                        if node.parameters.cavity_reset_type in ("sideband_cooling_gef", "active_sideband_v2"):
                             _cavity_reset_kwargs.update(
                                 qubit=qubit,
                                 n_repeats=node.parameters.cavity_active_cooling_n_repeats,
+                            )
+                        if node.parameters.cavity_reset_type == "sideband_feedforward":
+                            _cavity_reset_kwargs.update(
+                                qubit=qubit,
+                                pair=pair,
+                                max_attempts=node.parameters.cavity_active_cooling_n_repeats,
                             )
                         cavity_mode.reset(
                             node.parameters.cavity_reset_type,
@@ -202,13 +232,26 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
                             tr_0 = pair.transitions.get("f0g1")
                             flat_top_clk_0 = (tr_0.pi_flat_top_length_ns // 4) if (tr_0 and tr_0.pi_flat_top_length_ns) else None
 
+                            # Global barrier: a thermal cavity reset queues its wait on
+                            # the CAVITY's channels, which the partial align below does
+                            # not name — without this the Fock prep loads a photon into
+                            # a cavity that has only had the qubit's wait to decay.
+                            align()
+
                             # -- 2a. Fock |1> prep: ge pi -> ef pi -> f0g1 pi ---
                             align(qubit.xy.name, sideband_drive.name, qubit.resonator.name)
-                            pair.fock_prep_qua(1, qubit)
+                            pair.fock_prep_qua_filtered(
+                                1,
+                                qubit,
+                                mode="retry",
+                                reset_fn=_prep_reset_fn,
+                                **_prep_kwargs,
+                            )
                             align(sideband_drive.name, qubit.xy.name, qubit.resonator.name)
 
-                            # -- 3a. Wait tau ----------------------------------
-                            qubit.resonator.wait(t)
+                            # -- 3a. Wait tau (delay_repeats x t) ---------------
+                            for _ in range(delay_repeats):
+                                qubit.resonator.wait(t)
 
                             # -- 4a. Inverse sideband readout: f0g1 pi -> ef pi
                             # |g,1> -> |f,0> -> |e,0>  if photon survived
@@ -239,8 +282,9 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
                             cavity_mode.displacement(amplitude=node.namespace["amp_scale2"])
                             align(qubit.xy.name, cavity_mode.cavity_mode_drive.name, qubit.resonator.name)
 
-                            # -- 3b. Wait tau ----------------------------------
-                            qubit.resonator.wait(t)
+                            # -- 3b. Wait tau (delay_repeats x t) ---------------
+                            for _ in range(delay_repeats):
+                                qubit.resonator.wait(t)
 
                             # -- 4b. PNRS readout: selective_x180 at n=1 dressed freq
                             # maps P(n=1) -> P(|e>)

@@ -14,6 +14,8 @@ from qualang_tools.units import unit
 from qualibrate import QualibrationNode
 from calibration_utils.shared import (
     apply_confusion_matrix_correction,
+    fock_prep_kwargs,
+    make_reset_fns,
     _get_cavity_mode,
     _get_pair_components,
 )
@@ -76,9 +78,8 @@ node = QualibrationNode[Parameters, Quam](
 
 @node.run_action(skip_if=node.modes.external)
 def custom_param(node: QualibrationNode[Parameters, Quam]):
-    # node.parameters.mode_name         = "alice"
-    # node.parameters.displacement_scale = 0.5
-    # node.parameters.max_delay_ns       = 4000
+    # node.parameters.mode_name    = "alice"
+    # node.parameters.max_delay_ns = 4000
     pass
 
 
@@ -103,6 +104,28 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
     base_qubit_if = int(qubit_pair.xy.intermediate_frequency)
     node.namespace["base_qubit_if"] = base_qubit_if
     node.namespace["sideband_drive"] = sb_drive
+
+    # Fock-prep filters. All off by default -> the emitted QUA is unchanged.
+    #
+    # Only the vacuum and feedforward filters are wired here. The parity filter is
+    # deliberately NOT: it needs pair.parity_time, which is exactly the quantity this
+    # node measures, so conditioning the preparation on it would be circular.
+    _prep_kwargs = fock_prep_kwargs(node)
+    if _prep_kwargs["use_parity_filter"]:
+        raise ValueError(
+            "08_parity_time_measurement cannot use use_parity_filter: the parity filter "
+            "needs pair.parity_time, which is what this node calibrates. Use "
+            "use_vacuum_filter / use_ff_filter instead."
+        )
+    if any(_prep_kwargs[_k] for _k in ("use_vacuum_filter", "use_ff_filter")):
+        _cav_reset_fn, _qubit_reset_fn = make_reset_fns(node, pair, qubit_pair, cavity_mode, sb_drive)
+
+        def _prep_reset_fn():
+            _cav_reset_fn()
+            _qubit_reset_fn()
+
+    else:
+        _prep_reset_fn = None
 
     # -- Delay sweep -----------------------------------------------------------
     min_ns  = node.parameters.min_delay_ns
@@ -159,10 +182,16 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
                                 sideband_pulse_duration_ns=node.parameters.sideband_pulse_duration_ns,
                                 chi_hz=_chi,
                             )
-                            if node.parameters.cavity_reset_type == "active_sideband_v2":
+                            if node.parameters.cavity_reset_type in ("sideband_cooling_gef", "active_sideband_v2"):
                                 _cavity_reset_kwargs.update(
                                     qubit=qubit,
                                     n_repeats=node.parameters.cavity_active_cooling_n_repeats,
+                                )
+                            if node.parameters.cavity_reset_type == "sideband_feedforward":
+                                _cavity_reset_kwargs.update(
+                                    qubit=qubit,
+                                    pair=pair,
+                                    max_attempts=node.parameters.cavity_active_cooling_n_repeats,
                                 )
                             cavity_mode.reset(
                                 node.parameters.cavity_reset_type,
@@ -178,7 +207,13 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
 
                         # -- Fock |1> preparation via f0g1 sideband ladder --------
                         align()
-                        node.namespace["pair"].fock_prep_qua(1, qubit)
+                        node.namespace["pair"].fock_prep_qua_filtered(
+                            1,
+                            qubit,
+                            mode="retry",
+                            reset_fn=_prep_reset_fn,
+                            **_prep_kwargs,
+                        )
 
                         # -- Reset qubit to bare GE frequency (n=0) ---------------
                         align()

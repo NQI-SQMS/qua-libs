@@ -18,13 +18,31 @@ class NodeSpecificParameters(RunnableParameters):
     displacement_alpha: float = 1.0
     """Desired coherent-state amplitude α.
     amplitude_scale = displacement_alpha / displacement_alpha_max from QuAM state."""
-    cavity_reset_type: Literal["thermal", "active_sideband"] = "thermal"
+    cavity_reset_type: Literal[
+        "thermal",
+        "sideband_cooling",
+        "sideband_cooling_gef",
+        "sideband_feedforward",
+        # deprecated spellings, kept so saved runs still load
+        "active_sideband",
+        "active_sideband_v2",
+    ] = "thermal"
     """How to reset the cavity between shots.
     'thermal'         - passive decay (wait thermalization time).
     'active_sideband' - cascade sideband π-pulses to actively remove photons."""
     cavity_active_cooling_fock_n: int = 1
-    """Starting Fock level for active sideband cooling (only used when
-    cavity_reset_type='active_sideband')."""
+    """Highest photon number any cavity reset has to clear.
+
+    Active sideband resets walk the ladder down from this level.  The **thermal** reset
+    uses it too: clearing |n> by passive decay needs ``(factor + ln n) x T1``, not
+    ``factor x T1``, because what survives the cascade is its last photon, which decays
+    at the bare rate.  Leaving this at 1 reproduces the old single-photon wait exactly.
+
+    Set it to the largest photon number the sequence actually populates -- e.g. a
+    spectroscopy that prepares |k> and then drives f{k}g{k+1} ends at |k+1>."""
+    cavity_active_cooling_n_repeats: int = 3
+    """(GEF-reset -> f0g1-pi -> GEF-reset) cycles per level for 'sideband_cooling_gef';
+    reused as ``max_attempts`` for 'sideband_feedforward'."""
     sideband_pulse_duration_ns: Optional[int] = None
     """Override the sideband pulse flat-top duration [ns] during active cooling.
     None → use the calibrated pi_flat_top_length_ns from pair.transitions."""
