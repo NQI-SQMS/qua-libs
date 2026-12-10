@@ -99,115 +99,50 @@ def fit_power_law(x, y, y_err=None, bounds=([0, 0, 0], [np.inf, np.inf, np.inf])
 ###################################################
 # Sinusoidal fitting
 ###################################################
-def _zero_crossings(t, y, min_separation=0.01, smooth_window=0.05, gradient_percentile=20):
+def _zero_crossings(t, y):
     """
-    Detect zero-crossing times in a signal with noise suppression and gradient filtering.
+    Return the times at which `y` changes sign, interpolated to sub-sample accuracy.
 
-    Locates time points where signal transitions through zero by detecting sign changes
-    between consecutive samples and computing crossing times via linear interpolation.
-    Filters out noise-induced spurious crossings using gradient magnitude percentile,
-    and enforces minimum spacing between detections.
+    No smoothing, no gradient filtering and no minimum-separation filtering. Every
+    sign change between consecutive samples is reported, so on a noisy trace this
+    returns noise crossings too; it is the caller's job to decide what to do with
+    them. `_omega_tau_from_segments` handles that by working from the median
+    spacing rather than from individual crossings.
 
     Parameters
     ----------
     t : array_like, shape (N,)
-        Time coordinate array. Must have same length as `y`.
+        Time coordinate. Must be the same length as `y`.
     y : array_like, shape (N,)
-        Signal amplitude array. Crossings are detected where sign changes occur.
-    min_separation : float or None, optional
-        Minimum required time interval between consecutive detected crossings.
-        Crossings separated by less than this threshold are filtered, keeping only
-        the first occurrence. If None, defaults to 1% of data duration: 0.01×(t[-1] - t[0]).
-    smooth_window : float, int, or None, optional
-        Smoothing kernel specification for noise reduction before crossing detection:
-
-        - If 0 < smooth_window < 1: treated as fraction of array length.
-          Window size = max(3, int(smooth_window × len(y)))
-        - If smooth_window ≥ 1: integer window size (number of points)
-        - If None, 0, or False: no smoothing applied
-
-        Uses simple moving average (boxcar) convolution. Default: 0.05 (5% of data length).
-
-    gradient_percentile : float or None, optional
-        Percentile threshold for filtering crossings by gradient magnitude. Only crossings
-        with gradients above this percentile are retained, eliminating low-slope noise-induced
-        fluctuations while preserving high-gradient real crossings. Range: 0-100.
-        If None or False, no gradient filtering applied. Default: 20 (only keep top 80%).
+        Signal amplitude.
 
     Returns
     -------
     crossing_times : ndarray, shape (M,)
-        Array of interpolated time values where zero crossings occur, in ascending order.
-        Empty array if no crossings detected or if signal has constant sign.
+        Interpolated crossing times in ascending order. Empty if `y` never
+        changes sign.
 
-    Algorithm
-    ---------
-    1. Convert inputs to float arrays
-    2. Apply rolling mean smoothing if requested (mode='same' to preserve length)
-    3. Detect sign changes using np.signbit (handles ±0 correctly)
-    4. Compute crossing times by linear interpolation: t_cross = t[i] + Δt × |y[i]|/(|y[i]| + |y[i+1]|)
-    5. Calculate gradient magnitude |dy/dt| at each sign-change point
-    6. Filter by gradient percentile to eliminate noise-induced spurious crossings
-    7. Filter crossings closer than min_separation using greedy forward selection
-    8. Return sorted array of crossing times
-
-    Implementation Notes
-    --------------------
-    - Uses np.signbit instead of y<0 for robust zero handling (distinguishes +0 from -0)
-    - Prevents division by zero via safe denominator: max(|y[i]| + |y[i+1]|, 1e-15)
-    - Guards array indexing to avoid out-of-bounds access when idx+1 used
-    - Sub-sample accuracy achieved through linear interpolation between bracketing points
-    - Gradient filtering exploits that real zero crossings have high |dy/dt| while noise
-      fluctuations produce low-gradient sign changes
-    - Gradient computed as |Δy|/|Δt| at sign-change points
-
-    Applications
-    ------------
-    - Frequency estimation from oscillating signals (period = 2 × avg crossing spacing)
-    - Phase-locked loop analysis and timing recovery
-    - Period extraction from noisy quasi-periodic waveforms
-    - Segment identification in zero-mean oscillatory data with noise
+    Notes
+    -----
+    Uses `np.signbit` rather than `y < 0` so that -0.0 is treated as negative and
+    a trace resting exactly at zero does not produce a crossing at every sample.
+    The interpolation denominator is floored at 1e-15 to avoid dividing by zero
+    when two consecutive samples are both exactly zero.
 
     Examples
     --------
-    Detect crossings in clean 5 Hz sine wave:
+    A 5 Hz sine over one second crosses zero 11 times counting both endpoints,
+    but the first sample sits exactly at zero (and `np.signbit(+0.0)` is False,
+    so it is not a sign change) and the crossing in the final sample interval is
+    dropped by the `idx < len(t) - 1` guard. Nine are reported:
 
     >>> t = np.linspace(0, 1, 500)
     >>> y = np.sin(2 * np.pi * 5 * t)
-    >>> crossings = _zero_crossings(t, y)
-    >>> len(crossings)
-    10
-    >>> # Expected: 10 crossings (5 complete periods × 2 crossings per period)
-
-    Filter high-amplitude noise with gradient threshold:
-
-    >>> y_noisy = y + 0.3 * np.random.randn(len(y))
-    >>> crossings_filtered = _zero_crossings(t, y_noisy, gradient_percentile=20)
-    >>> # Retains only top 80% of gradients, removing noise-induced spurious crossings
-
-    Enforce minimum crossing separation:
-
-    >>> crossings_spaced = _zero_crossings(t, y_noisy, min_separation=0.05)
-    >>> # No two crossings closer than 50 ms apart
-
-    See Also
-    --------
-    _omega_tau_from_segments : Uses zero crossings to estimate frequency and decay
-    numpy.signbit : Sign bit function used for robust zero detection
+    >>> len(_zero_crossings(t, y))
+    9
     """
     y = np.asarray(y, float)
     t = np.asarray(t, float)
-
-    # Apply rolling mean smoothing
-    # if smooth_window:
-    #     if smooth_window > 1:
-    #         kernel = np.ones(smooth_window) / smooth_window
-    #         y = np.convolve(y, kernel, mode="same")
-    #     elif smooth_window < 1:
-    #         # treat as fraction of total length
-    #         window_size = max(3, int(smooth_window * len(y)))
-    #         kernel = np.ones(window_size) / window_size
-    #         y = np.convolve(y, kernel, mode="same")
 
     s = np.signbit(y)
     idx = np.where(s[:-1] != s[1:])[0]
@@ -222,32 +157,6 @@ def _zero_crossings(t, y, min_separation=0.01, smooth_window=0.05, gradient_perc
     y_abs = np.abs(y[idx]) + np.abs(y[idx + 1])
     y_abs = np.maximum(y_abs, 1e-15)  # Prevent division by zero
     t0 = t[idx] + (t[idx + 1] - t[idx]) * (np.abs(y[idx]) / y_abs)
-
-    # Filter by gradient magnitude to reject noise-induced spurious crossings
-    # Real zero crossings have high |dy/dt|, while noise fluctuations have low gradients
-    # if gradient_percentile and gradient_percentile > 0 and gradient_percentile < 100:
-    #     dy = np.abs(y[idx + 1] - y[idx])
-    #     dt = np.abs(t[idx + 1] - t[idx])
-    #     gradient = dy / np.maximum(dt, 1e-15)
-
-    #     # Keep only crossings with gradients above the percentile threshold
-    #     grad_threshold = np.percentile(gradient, gradient_percentile)
-    #     mask_grad = gradient >= grad_threshold
-
-    #     idx = idx[mask_grad]
-    #     t0 = t0[mask_grad]
-
-    # minimum separation as a fraction of total duration
-    # min_separation_t = min_separation * (t[-1] - t[0])
-
-    # keep = [0]
-    # for i in range(1, len(t0)):
-    #     if t0[i] - t0[keep[-1]] > min_separation_t:
-    #         keep.append(i)
-
-    # validate the zero crossings by checking if the intervals are consistent with
-    # the observed frequency
-    # TODO
 
     return t0
 
