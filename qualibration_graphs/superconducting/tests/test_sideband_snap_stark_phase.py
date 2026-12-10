@@ -116,15 +116,63 @@ def test_resolve_configs_puts_c_first():
 
 def test_resolve_configs_rejects_unknown_and_empty():
     with pytest.raises(ValueError, match="Unknown configuration"):
-        resolve_configs(["D"])
+        resolve_configs(["Z"])
     with pytest.raises(ValueError, match="At least one"):
         resolve_configs([])
 
 
-def test_theta_for_only_c_is_programmable():
-    assert theta_for(CONFIGURATIONS["C"], 0.25) == pytest.approx(0.25)
-    assert theta_for(CONFIGURATIONS["A"], 0.25) == pytest.approx(np.pi)
-    assert theta_for(CONFIGURATIONS["B"], 0.25) == pytest.approx(np.pi)
+def test_theta_for_tracks_addressed_not_the_name():
+    """Addressed configurations program theta; parasitic ones always play pi."""
+    for name, cfg in CONFIGURATIONS.items():
+        expected = 0.25 if cfg.addressed else np.pi
+        assert theta_for(cfg, 0.25) == pytest.approx(expected), name
+
+
+# ---------------------------------------------------------------------------
+# The rung-1 and rung-2 configurations
+# ---------------------------------------------------------------------------
+
+
+def test_higher_rung_configuration_geometry():
+    """D/E/F/G must target the levels and rungs the rung geometry implies.
+
+    Transition f{k}g{k+1} addresses Fock level k+1, so a layer on it is
+    'addressed' exactly when the prepared level equals k+1.
+    """
+    expected = {
+        #       prep, layer_k, receiving, addressed, transition
+        "D": (2, 1, 2, True, "f1g2"),
+        "E": (3, 1, 3, False, "f1g2"),
+        "F": (2, 2, 2, False, "f2g3"),
+        "G": (3, 2, 3, True, "f2g3"),
+    }
+    for name, (prep, k, recv, addressed, tr) in expected.items():
+        c = CONFIGURATIONS[name]
+        assert (c.prep_fock, c.layer_k, c.receiving_level, c.addressed) == (prep, k, recv, addressed), name
+        assert c.transition_key == tr, name
+
+
+def test_addressed_flag_is_consistent_with_the_geometry():
+    """`addressed` must mean 'the prepared level is the one the layer drives'."""
+    for name, c in CONFIGURATIONS.items():
+        assert c.addressed == (c.receiving_level == c.layer_k + 1), name
+        # |0> is the phase reference, so the measured level is the prepared one.
+        assert c.receiving_level == c.prep_fock, name
+
+
+def test_resolve_configs_puts_addressed_first():
+    """A parasitic result must never be read before the knob that validates it."""
+    order = [c.name for c in resolve_configs(["E", "G", "F", "D", "C"])]
+    addressed = [n for n in order if CONFIGURATIONS[n].addressed]
+    parasitic = [n for n in order if not CONFIGURATIONS[n].addressed]
+    assert order == addressed + parasitic
+    assert order[0] == "C", "C is the global sign check and leads"
+
+
+def test_resolve_configs_preserves_the_original_order():
+    """The historical C, A, B ordering must be unchanged by the extension."""
+    assert [c.name for c in resolve_configs(["C", "A", "B"])] == ["C", "A", "B"]
+    assert [c.name for c in resolve_configs(["B", "A", "C"])] == ["C", "A", "B"]
 
 
 # ---------------------------------------------------------------------------

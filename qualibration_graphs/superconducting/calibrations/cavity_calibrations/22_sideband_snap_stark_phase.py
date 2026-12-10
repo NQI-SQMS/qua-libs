@@ -33,7 +33,7 @@ from calibration_utils.sideband_snap_stark_phase import (
 from quam_builder.architecture.superconducting.qubit_pair.cavity_transmon_pair import (
     SidebandTransition,
 )
-from calibration_utils.shared import _get_pair_components
+from calibration_utils.shared import _get_pair_components, resolve_qubit_reset_type
 
 # %% {Node initialisation}
 description = """
@@ -98,6 +98,18 @@ sign (swept-phase direction and fit convention) and reveals any offset in the
 layer's phase knob.  If C does not return +theta the node says so and refuses to
 write A and B to the state -- set fit_phase_sign = -1 and re-run.
 
+Which sideband pulse the layer is built from is chosen by `pulse_variant`:
+
+  flattop  (default) - the composed sin^2-ramp + square envelope that also plays
+                       the ladder pi, at each rung's calibrated flat-top duration.
+  gaussian           - the dedicated fixed-length SNAP tone, at each rung's
+                       calibrated amplitude and on its own Stark-pulled line.
+                       Requires nodes 23-25 for every rung involved.
+
+The two are different pulses and have different parasitic phases, so a run measures
+one of them; `stark_pulse_record` records which, and a record stamped with one never
+validates a layer built from the other.
+
 Prerequisites:
   - Calibrated sideband frequencies and pi-pulse lengths for every rung involved
     (nodes 06 / 06b / 06c), chi (node 04 / 06e / 06f), delta_f_focka and
@@ -140,6 +152,10 @@ node.machine = Quam.load()
 def create_qua_program(node: QualibrationNode[Parameters, Quam]):
     u = unit(coerce_to_integer=True)
     node.namespace["qubits"] = qubits = get_qubits(node)
+
+    # Transmon reset between shots, resolved from reset_type (the deprecated
+    # use_active_gef_qubit_reset still wins when explicitly set, and says so).
+    _qubit_reset_type = resolve_qubit_reset_type(node)
     num_qubits = len(qubits)
 
     p = node.parameters
@@ -168,13 +184,27 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
         pi_flat_top_clk[k] = pair.resolve_flat_top_clk(k)
 
     # The layer under test may use an explicit flat top instead of the calibrated one.
-    layer_flat_top_clk = {
-        cfg.layer_k: pair.resolve_flat_top_clk(cfg.layer_k, p.sideband_flat_top_length_ns)
-        for cfg in configs
-    }
+    # A gaussian layer has no flat top at all: its length lives on the tone.
+    if p.pulse_variant == "gaussian":
+        layer_flat_top_clk = {cfg.layer_k: None for cfg in configs}
+        for cfg in configs:
+            if pair.snap_amplitude_source(cfg.layer_k) != "measured":
+                node.log(
+                    f"f{cfg.layer_k}g{cfg.layer_k + 1}: the gaussian SNAP tone is still "
+                    f"an equal-area SEED, not a measured pi. Run node 24 first -- the "
+                    f"phase measured here is provisional."
+                )
+    else:
+        layer_flat_top_clk = {
+            cfg.layer_k: pair.resolve_flat_top_clk(cfg.layer_k, p.sideband_flat_top_length_ns)
+            for cfg in configs
+        }
     layer_total_ns = {
         cfg.layer_k: pair.snap_layer_total_length_ns(
-            cfg.layer_k, n_rep=p.n_rep, override_ns=p.sideband_flat_top_length_ns
+            cfg.layer_k,
+            n_rep=p.n_rep,
+            override_ns=p.sideband_flat_top_length_ns,
+            waveform=p.pulse_variant,
         )
         for cfg in configs
     }
@@ -300,6 +330,8 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
             amplitude_scale=None if variant == "test" else 0.0,
             dphi_sign=int(p.layer_phase_sign),
             strict_timing=p.strict_timing_layer,
+            waveform=p.pulse_variant,
+            snap_length_ns=p.sideband_flat_top_length_ns,
         )
 
     # ---------------------------------------------------------------------
@@ -357,11 +389,13 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
                                     sideband_pulse_duration_ns=p.sideband_pulse_duration_ns,
                                     chi_hz=chi_hz,
                                     pair=pair,
+                                    qubit=qubit,
+                                    max_attempts=node.parameters.cavity_active_cooling_n_repeats,
                                 )
-                                if p.use_active_gef_qubit_reset:
-                                    qubit.reset_qubit_active_gef()
-                                else:
+                                if _qubit_reset_type == "thermal":
                                     qubit.xy.wait(2 * qubit.thermalization_time // 4)
+                                else:
+                                    qubit.reset(_qubit_reset_type, node.parameters.simulate, log_callable=node.log)
                             align()
 
         with stream_processing():
@@ -475,6 +509,7 @@ def update_state(node: QualibrationNode[Parameters, Quam]):
                     int(res["layer_k"]),
                     override_ns=p.sideband_flat_top_length_ns,
                     n_rep=p.n_rep,
+                    waveform=p.pulse_variant,
                 )
 
                 if res["addressed"]:

@@ -125,6 +125,48 @@ CONFIGURATIONS: Dict[str, StarkPhaseConfig] = {
         addressed=True,
         label="validity check: programmed theta on |1> from an f0g1 layer",
     ),
+    # --- rungs 1 and 2 -----------------------------------------------------
+    # The same geometry one and two rungs up.  Transition f{k}g{k+1} addresses
+    # Fock level k+1, so a layer on it is "addressed" when the prepared
+    # superposition is (|0> + |k+1>)/sqrt2 and "parasitic" when the prepared
+    # level is a neighbour the layer never meant to touch.
+    #
+    # These need the ladder calibrated as far as the level they prepare:
+    #   D, F  ->  Fock 2  (f0g1, f1g2)
+    #   E, G  ->  Fock 3  (f0g1, f1g2, f2g3)
+    # and a selective SNAP element for every level below the prepared one.
+    "D": StarkPhaseConfig(
+        name="D",
+        prep_fock=2,
+        layer_k=1,
+        receiving_level=2,
+        addressed=True,
+        label="validity check: programmed theta on |2> from an f1g2 layer",
+    ),
+    "E": StarkPhaseConfig(
+        name="E",
+        prep_fock=3,
+        layer_k=1,
+        receiving_level=3,
+        addressed=False,
+        label="s23: phase on |3> from an f1g2 layer",
+    ),
+    "F": StarkPhaseConfig(
+        name="F",
+        prep_fock=2,
+        layer_k=2,
+        receiving_level=2,
+        addressed=False,
+        label="s32: phase on |2> from an f2g3 layer",
+    ),
+    "G": StarkPhaseConfig(
+        name="G",
+        prep_fock=3,
+        layer_k=2,
+        receiving_level=3,
+        addressed=True,
+        label="validity check: programmed theta on |3> from an f2g3 layer",
+    ),
 }
 
 #: The variant axis: index 0 plays the layer, index 1 is the timing-matched silent
@@ -148,17 +190,22 @@ def resolve_configs(names) -> list:
         raise ValueError(f"Unknown configuration(s) {unknown}; expected a subset of {list(CONFIGURATIONS)}")
     if not names:
         raise ValueError("At least one configuration must be requested.")
-    ordered = [n for n in ("C", "A", "B") if n in names]
+    # Addressed (validity) configurations first, so a parasitic measurement is
+    # never read before the knob that validates its sign.  Alphabetical within
+    # each group, which reproduces the original C, A, B order.
+    ordered = sorted(set(names), key=lambda n: (not CONFIGURATIONS[n].addressed, n))
     return [CONFIGURATIONS[n] for n in ordered]
 
 
 def theta_for(cfg: StarkPhaseConfig, theta_rad: float) -> float:
     """Return the programmed layer phase [rad] for *cfg*.
 
-    Configuration C uses the user-supplied theta (that is the whole point of it);
-    A and B always use pi, the layer a D-SNAP step actually plays.
+    An *addressed* configuration programs the user-supplied theta on the level
+    the layer actually addresses -- that is the whole point of it, and the only
+    way to validate the sign and the phase knob.  A *parasitic* configuration
+    always uses pi, the layer a D-SNAP step actually plays.
     """
-    return float(theta_rad) if cfg.name == "C" else float(np.pi)
+    return float(theta_rad) if cfg.addressed else float(np.pi)
 
 
 # ---------------------------------------------------------------------------
