@@ -18,6 +18,7 @@ from matplotlib.axes import Axes
 from quam_builder.architecture.superconducting.qubit import AnyTransmon
 
 from .analysis import VARIANTS, StarkPhaseFit
+from calibration_utils.common_utils.plotting_tools import wrap_annotation
 
 _STYLE = {
     "test": dict(color="C3", marker="o", label="test (layer played)"),
@@ -164,13 +165,4 @@ def _add_fit_text(ax: Axes, res: StarkPhaseFit):
 
 def _wrap(msg: str, width: int = 44) -> str:
     """Hard-wrap a failure reason so it stays inside the annotation box."""
-    words, lines, current = msg.split(), [], ""
-    for word in words:
-        if len(current) + len(word) + 1 > width:
-            lines.append(current)
-            current = word
-        else:
-            current = f"{current} {word}".strip()
-    if current:
-        lines.append(current)
-    return "\n".join(lines)
+    return wrap_annotation(msg, width=width)

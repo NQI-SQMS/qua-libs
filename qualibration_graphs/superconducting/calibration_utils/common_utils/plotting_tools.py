@@ -2,7 +2,38 @@
 # Authors: Leonardo Bove, Taeyoon Kim, Joey Yaker.
 # Licensed under the terms in ../../calibrations/cavity_calibrations/LICENSE (BSD-3-Clause-style, DOE/SQMS-funded work).
 
+import textwrap
+
 import matplotlib.pyplot as plt
+
+
+def wrap_annotation(msg: str, width: int = 44) -> str:
+    """Hard-wrap a failure reason so it stays inside a plot annotation box.
+
+    Replaces five near-identical hand-rolled wrappers that differed only in
+    their default width. Those had a bug this does not: a first word longer
+    than `width` produced a leading blank line, because the running line was
+    flushed while still empty.
+
+    Parameters
+    ----------
+    msg : str
+        Text to wrap. Existing newlines are not preserved.
+    width : int, optional
+        Maximum characters per line. Default 44, which fits the annotation
+        boxes used by the cavity and sideband plots.
+
+    Returns
+    -------
+    str
+        `msg` with newlines inserted, or an empty string if `msg` is empty.
+    """
+    if not msg:
+        return ""
+    # break_long_words=False keeps parameter names and QuAM paths intact even
+    # when they are longer than `width`; such a line simply overflows the box,
+    # which is far easier to read than a name split mid-token.
+    return textwrap.fill(msg, width=width, break_long_words=False, break_on_hyphens=False)
 
 
 def patch_fig_info(node, more_info=""):
