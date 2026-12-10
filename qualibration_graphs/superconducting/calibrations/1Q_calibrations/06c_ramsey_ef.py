@@ -26,6 +26,7 @@ from calibration_utils.ramsey_ef import (
 from qualibration_libs.parameters import get_qubits, get_idle_times_in_clock_cycles
 from qualibration_libs.runtime import simulate_and_plot
 from qualibration_libs.data import XarrayDataFetcher
+from calibration_utils.shared import propagate_qubit_shift_to_sidebands
 
 
 # %% {Description}
@@ -255,6 +256,12 @@ def update_state(node: QualibrationNode[Parameters, Quam]):
                 # The EF drive frequency = LO + IF_ge + anharmonicity.
                 # freq_offset > 0 means the actual EF freq is above the drive, so increase anharmonicity.
                 q.anharmonicity -= freq_offset
+                # f_sideband = 2 x f_ge + anharmonicity - f_cav, so an anharmonicity
+                # shift moves the sideband lines one for one.
+                propagate_qubit_shift_to_sidebands(
+                    node.machine, q.name, delta_anharmonicity_hz=-freq_offset,
+                    log_callable=node.log,
+                )
                 q.extras["T2ramsey_ef"] = decay
 
 

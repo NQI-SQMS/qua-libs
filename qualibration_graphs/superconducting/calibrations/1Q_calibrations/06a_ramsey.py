@@ -22,6 +22,7 @@ from calibration_utils.ramsey import (
 from qualibration_libs.parameters import get_qubits, get_idle_times_in_clock_cycles
 from qualibration_libs.runtime import simulate_and_plot
 from qualibration_libs.data import XarrayDataFetcher
+from calibration_utils.shared import propagate_qubit_shift_to_sidebands
 
 # %% {Description}
 description = """
@@ -280,6 +281,11 @@ def update_state(node: QualibrationNode[Parameters, Quam]):
                 q.f_01 -= freq_offset
                 q.xy.RF_frequency -= freq_offset
                 q.T2ramsey = float(node.results["fit_results"][q.name]["decay"])
+                # The sideband sits at f_ge + f_ef - f_cav, and ef is derived from ge,
+                # so ge enters twice: the sideband lines move by -2 x freq_offset.
+                propagate_qubit_shift_to_sidebands(
+                    node.machine, q.name, delta_ge_hz=-freq_offset, log_callable=node.log
+                )
 
 
 # %% {Save_results}

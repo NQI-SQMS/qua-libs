@@ -23,6 +23,7 @@ from calibration_utils.qubit_spectroscopy import (
 from qualibration_libs.parameters import get_qubits
 from qualibration_libs.runtime import simulate_and_plot
 from qualibration_libs.data import XarrayDataFetcher
+from calibration_utils.shared import propagate_qubit_shift_to_sidebands
 
 # %% {Node initialisation}
 description = """
@@ -228,8 +229,15 @@ def update_state(node: QualibrationNode[Parameters, Quam]):
                 continue
 
             # Update the readout frequency for the given flux point
+            _old_f01 = float(q.f_01) if q.f_01 is not None else None
             q.f_01 = node.results["fit_results"][q.name]["frequency"]
             q.xy.RF_frequency = node.results["fit_results"][q.name]["frequency"]
+            # ge enters the sideband frequency twice (directly and via f_ef).
+            if _old_f01 is not None:
+                propagate_qubit_shift_to_sidebands(
+                    node.machine, q.name, delta_ge_hz=float(q.f_01) - _old_f01,
+                    log_callable=node.log,
+                )
 
             fit_result = node.results["fit_results"][q.name]
             # Update the integration weight angle only when I_rot was used and

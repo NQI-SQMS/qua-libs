@@ -21,6 +21,7 @@ from qualibration_libs.data import XarrayDataFetcher
 from qualibration_libs.parameters import get_qubits
 from qualibration_libs.runtime import simulate_and_plot
 from quam_config import Quam
+from calibration_utils.shared import propagate_qubit_shift_to_sidebands
 
 # %% {Initialisation}
 description = """
@@ -230,6 +231,12 @@ def update_state(node: QualibrationNode[Parameters, Quam]):
                 continue
             # Shift anharmonicity by the found detuning: actual EF = f_ge + anharmonicity + relative_freq
             q.anharmonicity += node.results["fit_results"][q.name]["relative_freq"]
+            # f_sideband = 2 x f_ge + anharmonicity - f_cav.
+            propagate_qubit_shift_to_sidebands(
+                node.machine, q.name,
+                delta_anharmonicity_hz=float(node.results["fit_results"][q.name]["relative_freq"]),
+                log_callable=node.log,
+            )
 
             if node.parameters.signal_source not in ("IQ_abs", "I") and node.parameters.update_integration_weights_angle:
                 q.resonator.operations["readout"].integration_weights_angle = (
