@@ -12,6 +12,8 @@ from matplotlib.figure import Figure
 from qualibration_libs.plotting import QubitGrid, grid_iter
 from qualibration_libs.analysis import oscillation
 
+from .analysis import damped_oscillation
+
 
 def plot_raw_data_with_fit(
     ds: xr.Dataset,
@@ -59,9 +61,28 @@ def _plot_single(ax, ds_q, fit, fit_params=None):
         phi = float(fit.fit.sel(fit_vals="phi").item())
         off = float(fit.fit.sel(fit_vals="offset").item())
 
+        # "tau" is absent on datasets saved before the damped fit was added; those load
+        # as the undamped model, which is what they were fitted with.
+        try:
+            tau = float(fit.fit.sel(fit_vals="tau").item())
+        except (KeyError, ValueError):
+            tau = float("inf")
+        is_damped = np.isfinite(tau) and tau > 0
+
         if np.isfinite(a) and np.isfinite(f):
-            fitted = oscillation(x_cc, a, f, phi, off) * scale
-            ax.plot(x, fitted, "-", lw=1.5, color="C1", label="fit")
+            if is_damped:
+                fitted = damped_oscillation(x_cc, a, f, phi, off, tau) * scale
+                label = f"damped fit (tau={tau * 4 / 1000:.1f} us)"
+                # The envelope makes the contrast collapse readable at a glance, which is
+                # the thing an undamped curve hides.
+                env_hi = (off + a * np.exp(-x_cc / tau)) * scale
+                env_lo = (off - a * np.exp(-x_cc / tau)) * scale
+                ax.plot(x, env_hi, ":", lw=1, color="C1", alpha=0.6)
+                ax.plot(x, env_lo, ":", lw=1, color="C1", alpha=0.6)
+            else:
+                fitted = oscillation(x_cc, a, f, phi, off) * scale
+                label = "fit (undamped)"
+            ax.plot(x, fitted, "-", lw=1.5, color="C1", label=label)
 
             if abs(f) > 0:
                 period_cc = 1.0 / abs(f)
