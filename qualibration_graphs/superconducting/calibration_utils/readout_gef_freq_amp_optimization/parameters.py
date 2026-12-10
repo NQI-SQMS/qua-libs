@@ -28,6 +28,17 @@ class NodeSpecificParameters(RunnableParameters):
     """Readout operation name. Default is 'readout_GEF'."""
     ef_pi_pulse: str = "EF_x180"
     """Name of the EF π pulse used to prepare the |f⟩ state. Default is 'EF_x180'."""
+    reuse_readout_for_reset: bool = True
+    """With reset_type='active_gef', seed the reset from the previous shot's own readout.
+
+    Each shot already measures the qubit, so the extra `readout_state_gef` inside
+    `reset_qubit_active_gef` is redundant — one full readout per shot is saved. Set False
+    to fall back to the stock macro. Ignored when reset_type='thermal'. Default is True."""
+    reset_verify_rounds: int = 1
+    """Confirmation measure-and-correct rounds after the seeded active reset.
+
+    0 trusts the seeded correction outright; 1 is a safe default. Ignored unless the
+    active reset is both selected and seeded. Default is 1."""
 
 
 class Parameters(

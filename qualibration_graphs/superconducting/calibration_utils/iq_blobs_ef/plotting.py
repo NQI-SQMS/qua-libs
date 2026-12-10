@@ -3,6 +3,10 @@ from typing import List
 import matplotlib.pyplot as plt
 import numpy as np
 import xarray as xr
+from calibration_utils.common_utils.gef_metrics import (
+    mean_assignment_fidelity,
+    three_level_fidelity,
+)
 from matplotlib.axes import Axes
 from matplotlib.figure import Figure
 from qualang_tools.units import unit
@@ -243,10 +247,13 @@ def _plot_two_cut_single(ax_I: Axes, ax_Q: Axes, fq: xr.Dataset, qubit_name: str
     ax_Q.grid(linestyle="--", alpha=0.5)
 
     # Annotate confusion matrix diagonal on the axes
+    # Spell out which fidelity convention each number is: they have different chance
+    # levels (0 vs 1/3) and diverge sharply below ~98 %, so a bare number is ambiguous.
     cm = fq.confusion_matrix_two_cut.values.astype(float)
-    fidelity = 1.0 - (np.sum(cm) - np.trace(cm)) / 2.0
     ax_I.set_title(
-        f"{qubit_name} — Axis 1: g vs (e+f)  |  two-cut fidelity = {fidelity:.3f}",
+        f"{qubit_name} — Axis 1: g vs (e+f)\n"
+        f"two-cut fidelity: {three_level_fidelity(cm):.3f} chance-corrected (0 = random)"
+        f"  |  {mean_assignment_fidelity(cm):.3f} mean assignment (1/3 = random)",
         fontsize=9,
     )
 
@@ -267,9 +274,18 @@ def plot_two_cut_confusion_matrix(ds: xr.Dataset, qubits: List[AnyTransmon], fit
                 color = "k" if prep == meas else "w"
                 ax.text(meas, prep, f"{100 * confusion[prep, meas]:.1f}%",
                         ha="center", va="center", color=color, fontsize=9)
-        fidelity = 1.0 - (np.sum(confusion) - np.trace(confusion)) / 2.0
-        ax.set_title(f"{qubit['qubit']}  (fid={fidelity:.3f})")
-    grid.fig.suptitle("GEF two-cut — confusion matrix")
+        ax.set_title(
+            f"{qubit['qubit']}\n"
+            f"{three_level_fidelity(confusion):.3f} chance-corrected  |  "
+            f"{mean_assignment_fidelity(confusion):.3f} mean assignment",
+            fontsize=9,
+        )
+    grid.fig.suptitle(
+        "GEF two-cut — confusion matrix\n"
+        "chance-corrected = 1 - (off-diagonal sum)/2 (0 = random)   |   "
+        "mean assignment = mean of the diagonal (1/3 = random)",
+        fontsize=10,
+    )
     grid.fig.set_size_inches(15, 9)
     grid.fig.tight_layout()
     return grid.fig

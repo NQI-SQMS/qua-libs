@@ -17,6 +17,7 @@ from qualibrate import QualibrationNode
 from quam_config import Quam
 from qualibration_libs.parameters import get_qubits
 from qualibration_libs.runtime import simulate_and_plot
+from calibration_utils.common_utils.accumulated_demod import chunk_grid_for
 from calibration_utils.readout_length_optimization import (
     Parameters,
     process_raw_dataset,
@@ -33,7 +34,7 @@ description = """
 Finds the optimal readout pulse duration by maximising the g/e state discrimination fidelity.
 
 Uses accumulated demodulation: within a single readout pulse the IQ signal is accumulated
-in chunks of `division_length_in_cc` clock cycles (= 4 ns each). For each shot both the
+in chunks of `division_length_in_ns` nanoseconds (a multiple of 4 ns). For each shot both the
 ground state (after thermalization) and the excited state (after x180) are measured. The
 two-state discriminator is applied at each cumulative length to compute fidelity vs time.
 The readout pulse length is then updated to the length that gives the highest fidelity.
@@ -61,7 +62,7 @@ node = QualibrationNode[Parameters, Quam](
 def custom_param(node: QualibrationNode[Parameters, Quam]):
     # node.parameters.qubits = ["q1"]
     # node.parameters.num_shots = 10000
-    # node.parameters.division_length_in_cc = 4
+    # node.parameters.division_length_in_ns = 16
     pass
 
 
@@ -75,22 +76,28 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
     num_qubits = len(qubits)
 
     n_avg = node.parameters.num_shots
-    division_length = node.parameters.division_length_in_ns // 4  # convert ns → clock cycles
     readout_op = node.parameters.readout_operation
     cos_w = node.parameters.cos_weight_name
     sin_w = node.parameters.sin_weight_name
     minus_sin_w = node.parameters.minus_sin_weight_name
 
-    # Apply the requested readout length to all qubits before building the config
-    for qubit in qubits:
-        qubit.resonator.operations[readout_op].length = node.parameters.max_readout_length_in_ns
+    # The chunks must tile the integration weights exactly, so the pulse length is derived
+    # from the chunk grid rather than taken from the parameter as given.
+    grid = chunk_grid_for(node.parameters.max_readout_length_in_ns, node.parameters.division_length_in_ns)
+    division_length = grid.samples_per_chunk
+    number_of_divisions = grid.n_chunks
+    if grid.length_ns != node.parameters.max_readout_length_in_ns:
+        node.log(
+            f"max_readout_length_in_ns={node.parameters.max_readout_length_in_ns} is not a whole number of "
+            f"{node.parameters.division_length_in_ns} ns chunks; sweeping up to {grid.length_ns} ns instead."
+        )
 
-    # Compute number of divisions from the (now-updated) readout pulse length
-    first_qubit = list(qubits)[0]
-    readout_length_ns = first_qubit.resonator.operations[readout_op].length
-    number_of_divisions = int(readout_length_ns // (4 * division_length))
+    # Apply the resolved readout length to all qubits before building the config
+    for qubit in qubits:
+        qubit.resonator.operations[readout_op].length = grid.length_ns
+
     node.namespace["number_of_divisions"] = number_of_divisions
-    node.namespace["division_length_ns"] = 4 * division_length
+    node.namespace["division_length_ns"] = node.parameters.division_length_in_ns
 
     # No sweep axis — all lengths obtained from one set of shots per state
     node.namespace["sweep_axes"] = {

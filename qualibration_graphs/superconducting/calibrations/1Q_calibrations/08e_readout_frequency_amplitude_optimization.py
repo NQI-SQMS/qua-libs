@@ -5,6 +5,7 @@
 # %% {Imports}
 import matplotlib.pyplot as plt
 import numpy as np
+import time
 import xarray as xr
 from dataclasses import asdict
 
@@ -12,7 +13,7 @@ from qm.qua import *
 
 from qualang_tools.loops import from_array
 from qualang_tools.multi_user import qm_session
-from qualang_tools.results import progress_counter
+from qualang_tools.results import fetching_tool, progress_counter
 from qualang_tools.units import unit
 
 from qualibrate import QualibrationNode
@@ -186,14 +187,37 @@ def execute_qua_program(node: QualibrationNode[Parameters, Quam]):
     with qm_session(qmm, config, timeout=node.parameters.timeout) as qm:
         # The job is stored in the node namespace to be reused in the fetching_data run_action
         node.namespace["job"] = job = qm.execute(node.namespace["qua_program"])
-        # Display the progress bar
+
+        # Display the progress bar, driven by the shot counter alone.
+        #
+        # This node keeps every single shot (the IQ blobs and the fidelity map need
+        # them un-averaged), so Ig/Qg/Ie/Qe are buffered over the *whole* sweep and
+        # emit their one and only value when the program ends.  Handing those handles
+        # to XarrayDataFetcher first would stall the progress bar completely:
+        # fetching_tool(mode="live") waits for one value on *every* handle in its
+        # constructor, so it blocks for the entire acquisition and then prints a
+        # single 100% line. Polling "n" on its own keeps the bar live; the dataset
+        # itself still arrives in one piece at the end, which is inherent to
+        # retaining single shots.
+        counter = fetching_tool(job, ["n"], mode="live")
+        while counter.is_processing():
+            n = counter.fetch_all()[0]
+            if n is not None:
+                # "n" comes back as a scalar or a 1-element array depending on the QOP
+                # version; progress_counter needs a plain int to format.
+                progress_counter(
+                    int(np.atleast_1d(n)[-1]),
+                    node.parameters.num_shots,
+                    start_time=counter.get_start_time(),
+                )
+            time.sleep(0.5)
+
+        # The job is done, so the fetcher no longer blocks and a single pass collects
+        # the fully buffered dataset.
+        job.result_handles.wait_for_all_values()
         data_fetcher = XarrayDataFetcher(job, node.namespace["sweep_axes"])
-        for dataset in data_fetcher:
-            progress_counter(
-                data_fetcher.get("n", 0),
-                node.parameters.num_shots,
-                start_time=data_fetcher.t_start,
-            )
+        data_fetcher.retrieve_latest_data()
+        dataset = data_fetcher.update_dataset()
         # Display the execution report to expose possible runtime errors
         node.log(job.execution_report())
     # Register the raw dataset

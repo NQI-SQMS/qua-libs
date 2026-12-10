@@ -9,11 +9,10 @@ Computes the true 3-state discrimination fidelity (from a 3×3 confusion matrix)
 (frequency, amplitude) grid point and identifies the joint optimum.  This is distinct from the
 1D nodes (14, 14b) which use the worst-case pairwise IQ distance as a cheaper proxy.
 
-Algorithm (per grid point):
-  1. Rotate IQ data by the angle that maximises I-axis g/e separation.
-  2. Find the I-axis threshold separating g from {e, f} via scalar minimisation.
-  3. Find the Q-axis threshold separating e from f (among non-g points) via scalar minimisation.
-  4. Build the 3×3 confusion matrix and return fidelity = 1 - (sum of off-diagonal errors) / 2.
+Algorithm (per grid point): see ``common_utils.gef_metrics``, which holds the shared
+two-cut classifier, the exact threshold search and both fidelity conventions.  The
+reported ``max_fidelity`` is chance-corrected (Taeyoon's ``1 - sum(off-diag)/2``, chance
+level 0); ``max_assignment_fidelity`` is the mean confusion diagonal (chance level 1/3).
 """
 
 import logging
@@ -22,8 +21,13 @@ from typing import Dict, List, Tuple
 
 import numpy as np
 import xarray as xr
-from scipy.optimize import minimize, minimize_scalar
 
+from calibration_utils.common_utils.gef_metrics import (
+    gef_fidelity,
+    ge_rotation_angle,
+    optimal_threshold,
+    rotate_iq,
+)
 from qualibrate import QualibrationNode
 from qualibration_libs.data import convert_IQ_to_V
 
@@ -46,7 +50,9 @@ class FitParameters:
     optimal_amplitude_v: float
     """Absolute readout amplitude at the optimal point (V)."""
     max_fidelity: float
-    """Maximum 3-state discrimination fidelity achieved (fraction, 0–1)."""
+    """Maximum chance-corrected 3-state fidelity achieved (fraction, 0–1; chance level 0)."""
+    max_assignment_fidelity: float
+    """Mean assignment fidelity at the optimum (mean confusion diagonal; chance level 1/3)."""
     iw_angle: float
     """IQ rotation angle that maximises I-axis g/e separation (rad).
     Subtracted from integration_weights_angle during state update."""
@@ -58,11 +64,14 @@ class FitParameters:
     """I-axis threshold separating g from {e, f} (V).  Alias of ge_threshold for clarity."""
     gef_threshold_q: float
     """Q-axis threshold separating e from f among non-g points (V)."""
+    gef_f_is_below: bool
+    """True when the f blob sits at lower rotated Q than e; drives the e/f cut direction."""
     confusion_matrix: list
     """Row-normalised 3×3 confusion matrix as a nested list.
     Row/column ordering: [g, e, f].  confusion_matrix[i][j] = P(detect j | true i)."""
     success: bool
-    """True when all fit values are finite and max_fidelity > 1/3 (better than random)."""
+    """True when all fit values are finite and the readout beats random guessing,
+    i.e. max_assignment_fidelity > 1/3 (equivalently max_fidelity > 0)."""
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -121,8 +130,8 @@ def fit_raw_data(
     """
     qubits = node.namespace["qubits"]
 
-    fidelity_gef = _compute_gef_fidelity_map(ds, qubits)
-    ds_fit = ds.assign(fidelity_gef=fidelity_gef)
+    fidelity_gef, assignment_gef = _compute_gef_fidelity_map(ds, qubits)
+    ds_fit = ds.assign(fidelity_gef=fidelity_gef, assignment_fidelity_gef=assignment_gef)
 
     fit_results = {}
     for q in qubits:
@@ -146,15 +155,16 @@ def fit_raw_data(
         Qf = ds_fit["Qf"].sel(qubit=q_name).isel(frequency=fi, amplitude=ai).values
 
         iw_angle, ge_threshold, rus_threshold = _compute_ge_discriminator_params(Ig, Qg, Ie, Qe)
-        t_gef_i, t_gef_q, confusion_matrix = _compute_gef_confusion_matrix(
-            Ig, Qg, Ie, Qe, If, Qf, iw_angle
-        )
+        # Reuse the rotation angle from the g/e discriminator so the thresholds written to
+        # QuAM match the integration-weight angle the real-time macro will apply.
+        gef = gef_fidelity(Ig, Qg, Ie, Qe, If, Qf, angle=iw_angle)
 
         success = (
             np.isfinite(iw_angle)
             and np.isfinite(ge_threshold)
             and np.isfinite(rus_threshold)
-            and max_fid > 1.0 / 3.0
+            and np.isfinite(gef.assignment_fidelity)
+            and gef.assignment_fidelity > 1.0 / 3.0
         )
 
         fit_results[q_name] = FitParameters(
@@ -163,12 +173,16 @@ def fit_raw_data(
             optimal_amp_scale=opt_amp_scale,
             optimal_amplitude_v=opt_amp_v,
             max_fidelity=max_fid,
+            max_assignment_fidelity=float(
+                ds_fit["assignment_fidelity_gef"].sel(qubit=q_name).values[fi, ai]
+            ),
             iw_angle=iw_angle,
             ge_threshold=ge_threshold,
             rus_threshold=rus_threshold,
-            gef_threshold_i=t_gef_i,
-            gef_threshold_q=t_gef_q,
-            confusion_matrix=confusion_matrix,
+            gef_threshold_i=gef.t_i,
+            gef_threshold_q=gef.t_q,
+            gef_f_is_below=gef.f_is_below,
+            confusion_matrix=gef.confusion.tolist(),
             success=success,
         )
 
@@ -194,10 +208,12 @@ def log_fitted_results(fit_results: Dict, log_callable=None) -> None:
             f"  GEF detuning added  : {res['optimal_gef_detuning'] / 1e6:.3f} MHz\n"
             f"  Optimal amp scale   : {res['optimal_amp_scale']:.4f}\n"
             f"  Optimal amplitude   : {res['optimal_amplitude_v'] * 1e3:.3f} mV\n"
-            f"  Max GEF fidelity    : {res['max_fidelity'] * 100:.2f} %\n"
+            f"  GEF fidelity        : {res['max_fidelity'] * 100:.2f} % (chance-corrected)\n"
+            f"  Mean assignment fid : {res['max_assignment_fidelity'] * 100:.2f} %\n"
             f"  IW angle            : {res['iw_angle'] * 180 / np.pi:.2f} deg\n"
             f"  GEF I-threshold     : {res['gef_threshold_i'] * 1e3:.3f} mV\n"
-            f"  GEF Q-threshold     : {res['gef_threshold_q'] * 1e3:.3f} mV\n"
+            f"  GEF Q-threshold     : {res['gef_threshold_q'] * 1e3:.3f} mV "
+            f"({'f below e' if res['gef_f_is_below'] else 'f above e'})\n"
         )
 
 
@@ -205,135 +221,60 @@ def log_fitted_results(fit_results: Dict, log_callable=None) -> None:
 # Internal helpers
 # ─────────────────────────────────────────────────────────────────────────────
 
-def _compute_gef_fidelity_map(ds: xr.Dataset, qubits: List) -> xr.DataArray:
-    """Compute true 3-state fidelity for every (qubit, frequency, amplitude) grid point."""
+def _compute_gef_fidelity_map(ds: xr.Dataset, qubits: List) -> Tuple[xr.DataArray, xr.DataArray]:
+    """3-state fidelity for every (qubit, frequency, amplitude) grid point.
+
+    Returns the chance-corrected fidelity (optimised over) and the mean assignment
+    fidelity (reported), both as DataArrays on the sweep grid.
+    """
     qubit_names = [q.name for q in qubits]
     n_freq = len(ds.coords["frequency"])
     n_amp = len(ds.coords["amplitude"])
     fidelity = np.zeros((len(qubit_names), n_freq, n_amp))
+    assignment = np.zeros((len(qubit_names), n_freq, n_amp))
 
     for qi, q_name in enumerate(qubit_names):
         for fi in range(n_freq):
             for ai in range(n_amp):
-                Ig = ds["Ig"].sel(qubit=q_name).isel(frequency=fi, amplitude=ai).values
-                Qg = ds["Qg"].sel(qubit=q_name).isel(frequency=fi, amplitude=ai).values
-                Ie = ds["Ie"].sel(qubit=q_name).isel(frequency=fi, amplitude=ai).values
-                Qe = ds["Qe"].sel(qubit=q_name).isel(frequency=fi, amplitude=ai).values
-                If = ds["If"].sel(qubit=q_name).isel(frequency=fi, amplitude=ai).values
-                Qf = ds["Qf"].sel(qubit=q_name).isel(frequency=fi, amplitude=ai).values
-                fidelity[qi, fi, ai] = _gef_fidelity(Ig, Qg, Ie, Qe, If, Qf)
+                res = gef_fidelity(
+                    ds["Ig"].sel(qubit=q_name).isel(frequency=fi, amplitude=ai).values,
+                    ds["Qg"].sel(qubit=q_name).isel(frequency=fi, amplitude=ai).values,
+                    ds["Ie"].sel(qubit=q_name).isel(frequency=fi, amplitude=ai).values,
+                    ds["Qe"].sel(qubit=q_name).isel(frequency=fi, amplitude=ai).values,
+                    ds["If"].sel(qubit=q_name).isel(frequency=fi, amplitude=ai).values,
+                    ds["Qf"].sel(qubit=q_name).isel(frequency=fi, amplitude=ai).values,
+                )
+                fidelity[qi, fi, ai] = res.fidelity
+                assignment[qi, fi, ai] = res.assignment_fidelity
 
-    return xr.DataArray(
-        fidelity,
-        dims=["qubit", "frequency", "amplitude"],
-        coords={
-            "qubit": qubit_names,
-            "frequency": ds.coords["frequency"],
-            "amplitude": ds.coords["amplitude"],
-        },
-        attrs={"long_name": "g/e/f discrimination fidelity"},
+    coords = {
+        "qubit": qubit_names,
+        "frequency": ds.coords["frequency"],
+        "amplitude": ds.coords["amplitude"],
+    }
+    dims = ["qubit", "frequency", "amplitude"]
+    return (
+        xr.DataArray(
+            fidelity, dims=dims, coords=coords,
+            attrs={"long_name": "g/e/f discrimination fidelity (chance-corrected)"},
+        ),
+        xr.DataArray(
+            assignment, dims=dims, coords=coords,
+            attrs={"long_name": "mean g/e/f assignment fidelity"},
+        ),
     )
-
-
-def _rotate_iq(I: np.ndarray, Q: np.ndarray, angle: float):
-    C, S = np.cos(angle), np.sin(angle)
-    return I * C - Q * S, I * S + Q * C
-
-
-def _ge_rotation_angle(Ig, Qg, Ie, Qe) -> float:
-    """Angle that rotates IQ so that the e blob sits to the right of the g blob on the I axis."""
-    angle = np.arctan2(np.mean(Qe) - np.mean(Qg), np.mean(Ig) - np.mean(Ie))
-    C, S = np.cos(angle), np.sin(angle)
-    if np.mean((Ig - Ie) * C - (Qg - Qe) * S) > 0:
-        angle += np.pi
-    return float(angle)
-
-
-def _gef_fidelity(Ig, Qg, Ie, Qe, If, Qf) -> float:
-    """True 3-state discrimination fidelity at a single (frequency, amplitude) point."""
-    angle = _ge_rotation_angle(Ig, Qg, Ie, Qe)
-    Ig_rot, Qg_rot = _rotate_iq(Ig, Qg, angle)
-    Ie_rot, Qe_rot = _rotate_iq(Ie, Qe, angle)
-    If_rot, Qf_rot = _rotate_iq(If, Qf, angle)
-
-    # I-axis threshold: g vs {e, f}
-    ef_i = np.concatenate([Ie_rot, If_rot])
-    res_i = minimize_scalar(
-        lambda t: np.sum(Ig_rot > t) + np.sum(ef_i < t),
-        bounds=(min(Ig_rot.min(), ef_i.min()), max(Ig_rot.max(), ef_i.max())),
-        method="bounded",
-    )
-    t_i = res_i.x
-
-    # Q-axis threshold: e vs f (among non-g)
-    res_q = minimize_scalar(
-        lambda t: np.sum(Qf_rot > t) + np.sum(Qe_rot < t),
-        bounds=(min(Qe_rot.min(), Qf_rot.min()), max(Qe_rot.max(), Qf_rot.max())),
-        method="bounded",
-    )
-    t_q = res_q.x
-
-    gg, ge, gf = _classify_three(Ig_rot, Qg_rot, t_i, t_q)
-    eg, ee, ef = _classify_three(Ie_rot, Qe_rot, t_i, t_q)
-    fg, fe, ff = _classify_three(If_rot, Qf_rot, t_i, t_q)
-
-    return float(1.0 - (ge + eg + fg + gf + ef + fe) / 2.0)
-
-
-def _classify_three(I_rot, Q_rot, t_i, t_q):
-    """Classify single-shot IQ points into g / e / f using two thresholds."""
-    n = len(I_rot)
-    not_g = I_rot > t_i
-    is_e = not_g & (Q_rot >= t_q)
-    is_f = not_g & (Q_rot < t_q)
-    is_g = ~not_g
-    return float(np.sum(is_g) / n), float(np.sum(is_e) / n), float(np.sum(is_f) / n)
 
 
 def _compute_ge_discriminator_params(Ig, Qg, Ie, Qe):
-    """Rotation angle, Nelder-Mead g/e threshold, and RUS threshold from g/e shots."""
-    angle = _ge_rotation_angle(Ig, Qg, Ie, Qe)
-    Ig_rot, _ = _rotate_iq(Ig, Qg, angle)
-    Ie_rot, _ = _rotate_iq(Ie, Qe, angle)
+    """Rotation angle, exact g/e threshold, and RUS threshold from g/e shots."""
+    angle = ge_rotation_angle(Ig, Qg, Ie, Qe)
+    Ig_rot, _ = rotate_iq(Ig, Qg, angle)
+    Ie_rot, _ = rotate_iq(Ie, Qe, angle)
 
     hist_counts, hist_edges = np.histogram(Ig_rot, bins=100)
     rus_threshold = float(hist_edges[1:][np.argmax(hist_counts)])
 
-    x0 = 0.5 * (float(np.mean(Ig_rot)) + float(np.mean(Ie_rot)))
-    fit = minimize(
-        lambda t: np.sum(Ig_rot > t[0]) + np.sum(Ie_rot < t[0]),
-        x0=[x0],
-        method="Nelder-Mead",
-    )
-    ge_threshold = float(fit.x[0])
+    # The rotation puts g at low I, so g is the "below" cloud.
+    ge_threshold, _ = optimal_threshold(Ig_rot, Ie_rot)
 
-    return float(angle), ge_threshold, rus_threshold
-
-
-def _compute_gef_confusion_matrix(Ig, Qg, Ie, Qe, If, Qf, iw_angle):
-    """Full 3×3 confusion matrix and GEF thresholds at a given operating point."""
-    Ig_rot, Qg_rot = _rotate_iq(Ig, Qg, iw_angle)
-    Ie_rot, Qe_rot = _rotate_iq(Ie, Qe, iw_angle)
-    If_rot, Qf_rot = _rotate_iq(If, Qf, iw_angle)
-
-    ef_i = np.concatenate([Ie_rot, If_rot])
-    res_i = minimize_scalar(
-        lambda t: np.sum(Ig_rot > t) + np.sum(ef_i < t),
-        bounds=(min(Ig_rot.min(), ef_i.min()), max(Ig_rot.max(), ef_i.max())),
-        method="bounded",
-    )
-    t_gef_i = res_i.x
-
-    res_q = minimize_scalar(
-        lambda t: np.sum(Qf_rot > t) + np.sum(Qe_rot < t),
-        bounds=(min(Qe_rot.min(), Qf_rot.min()), max(Qe_rot.max(), Qf_rot.max())),
-        method="bounded",
-    )
-    t_gef_q = res_q.x
-
-    gg, ge, gf = _classify_three(Ig_rot, Qg_rot, t_gef_i, t_gef_q)
-    eg, ee, ef = _classify_three(Ie_rot, Qe_rot, t_gef_i, t_gef_q)
-    fg, fe, ff = _classify_three(If_rot, Qf_rot, t_gef_i, t_gef_q)
-
-    confusion = [[gg, ge, gf], [eg, ee, ef], [fg, fe, ff]]
-    return float(t_gef_i), float(t_gef_q), confusion
+    return float(angle), float(ge_threshold), rus_threshold

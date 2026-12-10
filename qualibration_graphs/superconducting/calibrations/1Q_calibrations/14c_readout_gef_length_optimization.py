@@ -10,6 +10,8 @@ from dataclasses import asdict
 import matplotlib.pyplot as plt
 import numpy as np
 import xarray as xr
+from calibration_utils.common_utils.accumulated_demod import chunk_grid_for
+from calibration_utils.common_utils.gef_readout_pulse import reset_gef_from_measurement
 from calibration_utils.readout_gef_length_optimization import (
     Parameters,
     process_raw_dataset,
@@ -88,25 +90,70 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
         )
 
     n_avg = node.parameters.num_shots
-    division_length = node.parameters.division_length_in_ns // 4  # clock cycles
     readout_op = node.parameters.readout_operation
     cos_w = node.parameters.cos_weight_name
     sin_w = node.parameters.sin_weight_name
     minus_sin_w = node.parameters.minus_sin_weight_name
 
-    # Temporarily extend the readout pulse to the requested maximum length. Also reset
+    # The chunks must tile the integration weights exactly, so the pulse length is derived
+    # from the chunk grid rather than taken from the parameter as given.
+    grid = chunk_grid_for(node.parameters.max_readout_length_in_ns, node.parameters.division_length_in_ns)
+    division_length = grid.samples_per_chunk
+    number_of_divisions = grid.n_chunks
+    if grid.length_ns != node.parameters.max_readout_length_in_ns:
+        node.log(
+            f"max_readout_length_in_ns={node.parameters.max_readout_length_in_ns} is not a whole number of "
+            f"{node.parameters.division_length_in_ns} ns chunks; sweeping up to {grid.length_ns} ns instead."
+        )
+
+    # Temporarily extend the readout pulse to the resolved maximum length. Also reset
     # integration_weights back to the live reference in case it was frozen to a stale value
     # by an earlier run (e.g. before this bug was fixed).
+    calibrated_lengths_ns = {
+        qubit.name: int(qubit.resonator.operations[readout_op].length) for qubit in qubits
+    }
     for qubit in qubits:
         pulse = qubit.resonator.operations[readout_op]
-        pulse.length = node.parameters.max_readout_length_in_ns
+        pulse.length = grid.length_ns
         pulse.integration_weights = "#./default_integration_weights"
 
-    first_qubit = list(qubits)[0]
-    readout_length_ns = first_qubit.resonator.operations[readout_op].length
-    number_of_divisions = int(readout_length_ns // (4 * division_length))
+    # ── Reset configuration ──────────────────────────────────────────────────
+    # The accumulated-demod arrays already hold a full readout result at every cumulative
+    # length, so an active reset needs no extra measurement: seed it from the division
+    # whose cumulative length matches the *calibrated* readout_GEF length, because that is
+    # the integration time gef_centers was calibrated at. The pulse is extended here, so
+    # the last division is NOT the right one to use.
+    seed_index = {}
+    for qubit in qubits:
+        length_ns = calibrated_lengths_ns[qubit.name]
+        idx = length_ns // node.parameters.division_length_in_ns - 1
+        if length_ns % node.parameters.division_length_in_ns == 0 and 0 <= idx < number_of_divisions:
+            seed_index[qubit.name] = idx
+
+    seeded_reset = node.parameters.reset_type == "active_gef" and node.parameters.reuse_readout_for_reset
+    if node.parameters.reset_type == "active_gef":
+        missing = [q.name for q in qubits if not getattr(q.resonator, "gef_centers", None)]
+        if missing:
+            raise ValueError(
+                f"reset_type='active_gef' needs qubit.resonator.gef_centers, which is unset for "
+                f"{', '.join(missing)}. Run node 15 (iq_blobs_gef) first, or use reset_type='thermal'."
+            )
+        if seeded_reset:
+            unusable = [q.name for q in qubits if q.name not in seed_index]
+            if unusable:
+                node.log(
+                    f"Calibrated readout_GEF length is not a whole number of "
+                    f"{node.parameters.division_length_in_ns} ns chunks (or falls outside the sweep) for "
+                    f"{', '.join(unusable)}; those qubits fall back to the stock active reset.",
+                    level="warning",
+                )
+            node.log(
+                "Active GEF reset seeded from the accumulated-demod division matching the "
+                f"calibrated readout length, {node.parameters.reset_verify_rounds} verification round(s)."
+            )
+
     node.namespace["number_of_divisions"] = number_of_divisions
-    node.namespace["division_length_ns"] = 4 * division_length
+    node.namespace["division_length_ns"] = node.parameters.division_length_in_ns
     node.namespace["n_avg"] = n_avg
 
     with program() as node.namespace["qua_program"]:
@@ -155,13 +202,39 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
                 )
             align()
 
+            def return_to_ground(qubit, i, I_arr, Q_arr):
+                """Return the qubit to |g> after the measurement that just happened.
+
+                The accumulated-demod array already holds a complete readout result, so the
+                seeded active reset drives its correction from `I_arr[seed]`/`Q_arr[seed]`
+                rather than measuring again; the depletion wait happens inside
+                `reset_gef_from_measurement` before any xy drive.
+                """
+                if seeded_reset and qubit.name in seed_index:
+                    s = seed_index[qubit.name]
+                    reset_gef_from_measurement(
+                        qubit, I_arr[i][s], Q_arr[i][s],
+                        verify_rounds=node.parameters.reset_verify_rounds,
+                        readout_pulse_name=readout_op,
+                    )
+                elif node.parameters.reset_type == "thermal":
+                    qubit.wait(2 * qubit.thermalization_time // 4)
+                else:
+                    qubit.reset(node.parameters.reset_type, node.parameters.simulate)
+                    qubit.resonator.update_frequency(
+                        qubit.resonator.intermediate_frequency + qubit.resonator.GEF_frequency_shift
+                    )
+
+            # Establish a known state once; every later preparation is preceded by the
+            # reset that follows the previous measurement.
+            for qubit in multiplexed_qubits.values():
+                qubit.wait(2 * qubit.thermalization_time // 4)
+            align()
+
             with for_(n, 0, n < n_avg, n + 1):
                 save(n, n_st)
 
                 # ── |g⟩ measurement ──────────────────────────────────────────
-                for i, qubit in multiplexed_qubits.items():
-                    qubit.wait(2 * qubit.thermalization_time // 4)
-                align()
                 for i, qubit in multiplexed_qubits.items():
                     measure(
                         readout_op,
@@ -179,11 +252,11 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
                         save(Q_g[i][ind], Qg_st[i])
                     qubit.resonator.wait(qubit.resonator.depletion_time // 4)
                 align()
+                for i, qubit in multiplexed_qubits.items():
+                    return_to_ground(qubit, i, I_g, Q_g)
+                align()
 
                 # ── |e⟩ measurement ──────────────────────────────────────────
-                for i, qubit in multiplexed_qubits.items():
-                    qubit.wait(2 * qubit.thermalization_time // 4)
-                align()
                 for i, qubit in multiplexed_qubits.items():
                     qubit.xy.play("x180")
                     qubit.align()
@@ -203,11 +276,11 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
                         save(Q_e[i][ind], Qe_st[i])
                     qubit.resonator.wait(qubit.resonator.depletion_time // 4)
                 align()
+                for i, qubit in multiplexed_qubits.items():
+                    return_to_ground(qubit, i, I_e, Q_e)
+                align()
 
                 # ── |f⟩ measurement ──────────────────────────────────────────
-                for i, qubit in multiplexed_qubits.items():
-                    qubit.xy.wait(2 * qubit.thermalization_time // 4)
-                align()
                 for i, qubit in multiplexed_qubits.items():
                     qubit.xy.play("x180")
                     update_frequency(qubit.xy.name, qubit.xy.intermediate_frequency + qubit.anharmonicity)
@@ -229,6 +302,9 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
                         assign(Q_f[i][ind], QQ_f[i][ind] + QI_f[i][ind])
                         save(Q_f[i][ind], Qf_st[i])
                     qubit.resonator.wait(qubit.resonator.depletion_time // 4)
+                align()
+                for i, qubit in multiplexed_qubits.items():
+                    return_to_ground(qubit, i, I_f, Q_f)
 
                 align()
         with stream_processing():

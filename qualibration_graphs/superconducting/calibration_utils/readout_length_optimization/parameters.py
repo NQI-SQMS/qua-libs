@@ -11,7 +11,10 @@ class NodeSpecificParameters(RunnableParameters):
     num_shots: int = 10000
     """Number of single-shot measurements for each state. Default is 10000."""
     max_readout_length_in_ns: int = 8000
-    """Readout pulse length to use during the sweep [ns]. Must be a multiple of 4."""
+    """Longest readout length to sweep [ns].
+
+    Rounded down to a whole number of `division_length_in_ns` chunks, since the accumulated
+    demodulation has to tile the readout pulse exactly; the node logs it when that happens."""
     division_length_in_ns: int = 16
     """Accumulated demodulation chunk size in nanoseconds (must be a multiple of 4). Default is 16 ns."""
     readout_operation: str = "readout"

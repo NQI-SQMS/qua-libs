@@ -4,9 +4,14 @@ from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 import xarray as xr
+from calibration_utils.common_utils.gef_metrics import (
+    mean_assignment_fidelity,
+    optimal_threshold,
+    three_level_fidelity,
+)
 from qualibrate import QualibrationNode
 from qualibration_libs.data import convert_IQ_to_V
-from scipy.optimize import curve_fit, minimize_scalar
+from scipy.optimize import curve_fit
 
 
 @dataclass
@@ -64,21 +69,25 @@ def log_fitted_results(fit_results: Dict, log_callable=None):
         ) if fp.d_ge_over_sigma is not None else ""
         status = "SUCCESS" if fp.success else "FAIL"
         log_callable(f"GEF blobs for {q}: {status} | {centers_str}" + (f" | {sep_str}" if sep_str else ""))
-        # Log LDA diagonal (fidelities)
+        # Both fidelity conventions are reported for every classifier, because they are
+        # not interchangeable: `three_level_fidelity` is chance-corrected (0 = random
+        # guessing) while `mean_assignment_fidelity` has chance level 1/3. They agree to
+        # under a percent above ~98 % and diverge sharply below it.
         cm = np.array(fp.confusion_matrix_lda)
         log_callable(
-            f"  LDA fidelity: P(g|g)={cm[0,0]:.3f}, P(e|e)={cm[1,1]:.3f}, P(f|f)={cm[2,2]:.3f}"
+            f"  LDA fidelity: {three_level_fidelity(cm):.3f} (chance-corrected) / "
+            f"{mean_assignment_fidelity(cm):.3f} (mean assignment) | "
+            f"P(g|g)={cm[0,0]:.3f}, P(e|e)={cm[1,1]:.3f}, P(f|f)={cm[2,2]:.3f}"
         )
-        # Log two-cut fidelity
         cm_t = np.array(fp.confusion_matrix_two_cut)
         thr_info = (
             f"g_ef_thr={fp.gef_g_ef_threshold * 1e3:.2f} mV, "
             f"ge_f_thr={fp.gef_ge_f_threshold * 1e3:.2f} mV "
             f"({'f below' if fp.gef_f_is_below_ge_f else 'f above'})"
         )
-        two_cut_fid = 1.0 - (np.sum(cm_t) - np.trace(cm_t)) / 2.0
         log_callable(
-            f"  Two-cut fidelity: {two_cut_fid:.3f} | "
+            f"  Two-cut fidelity: {three_level_fidelity(cm_t):.3f} (chance-corrected) / "
+            f"{mean_assignment_fidelity(cm_t):.3f} (mean assignment) | "
             f"P(g|g)={cm_t[0,0]:.3f}, P(e|e)={cm_t[1,1]:.3f}, P(f|f)={cm_t[2,2]:.3f} | {thr_info}"
         )
 
@@ -112,17 +121,12 @@ def _get_threshold_optimized(state1: np.ndarray, state2: np.ndarray) -> Tuple[fl
     the natural decision rule is: value ≤ T → state1, value > T → state2.
 
     Returns (threshold, fidelity).
+
+    Delegates to the shared exact search. The objective is a piecewise-constant
+    staircase, which `scipy.minimize_scalar(method="bounded")` is not built for — Brent
+    assumes a smooth unimodal function and can settle on a local step.
     """
-    s1 = np.asarray(state1, dtype=float)
-    s2 = np.asarray(state2, dtype=float)
-    lo = min(s1.min(), s2.min())
-    hi = max(s1.max(), s2.max())
-
-    def neg_fidelity(T):
-        return -(1.0 - np.sum(s1 > T) / len(s1) - np.sum(s2 <= T) / len(s2))
-
-    result = minimize_scalar(neg_fidelity, bounds=(lo, hi), method="bounded")
-    return float(result.x), float(-result.fun)
+    return optimal_threshold(state1, state2)
 
 
 def _compute_classifiers(Ig, Qg, Ie, Qe, If, Qf):

@@ -21,6 +21,7 @@ from qualang_tools.units import unit
 
 from qualibrate import QualibrationNode
 from quam_config import Quam
+from calibration_utils.common_utils.gef_readout_pulse import reset_gef_from_measurement
 from calibration_utils.readout_gef_freq_amp_optimization import (
     Parameters,
     process_raw_dataset,
@@ -94,8 +95,13 @@ def _build_state_program(qubits, if_detuning_array, n_shots, state, amp_factor, 
     The amplitude is baked in at compile time, so a new program is compiled per amplitude step.
     Stream names: I{state}{1-indexed qubit}, Q{state}{1-indexed qubit}.
     Output shape after fetch: (n_freq, n_shots).
+
+    The reset runs *after* each readout rather than before the next preparation, so that
+    with reset_type='active_gef' and reuse_readout_for_reset it can be driven from the
+    shot's own measurement instead of taking another one.
     """
     num_qubits = len(qubits)
+    seeded_reset = p.reset_type == "active_gef" and getattr(p, "reuse_readout_for_reset", False)
 
     with program() as qua_prog:
         n = declare(int)
@@ -108,6 +114,38 @@ def _build_state_program(qubits, if_detuning_array, n_shots, state, amp_factor, 
         I_streams = [declare_stream() for _ in range(num_qubits)]
         Q_streams = [declare_stream() for _ in range(num_qubits)]
 
+        def return_to_ground(qubit, I_meas, Q_meas):
+            """Return the qubit to |g> using the readout that just happened where possible."""
+            if seeded_reset:
+                reset_gef_from_measurement(
+                    qubit, I_meas, Q_meas,
+                    amplitude_scale=amp_factor,  # measurement taken at a scaled amplitude
+                    verify_rounds=p.reset_verify_rounds,
+                    pi_12_pulse_name=p.ef_pi_pulse,
+                    readout_pulse_name=p.operation,
+                )
+            else:
+                qubit.reset(p.reset_type, p.simulate)
+
+        # Start the TWPA/JPA pump so the readout is optimised with the same amplifier
+        # chain every downstream node uses -- without this the optimum found here is
+        # the pump-off optimum and does not transfer to e.g. node 15.
+        # `TWPA.initialize()` is memoised per TWPA object for the lifetime of the
+        # process, and this node compiles one program per (state, amplitude) from a
+        # single `node.machine`, so the memo has to be dropped for every program
+        # after the first -- otherwise only the first one carries the pump.
+        for twpa in node.machine.twpas.values():
+            twpa._initialized_ids.discard(id(twpa))
+        for qubit in qubits:
+            node.machine.initialize_qpu(target=qubit)
+        align()
+
+        # Establish a known state once; from then on each shot is preceded by the reset
+        # that follows the previous shot's readout.
+        for qubit in qubits:
+            qubit.reset(p.reset_type, p.simulate)
+        align()
+
         with for_(*from_array(df, if_detuning_array)):
             # Set resonator IF to GEF base frequency + current detuning step
             for qubit in qubits:
@@ -119,24 +157,13 @@ def _build_state_program(qubits, if_detuning_array, n_shots, state, amp_factor, 
             save(counter, counter_st)
 
             with for_(n, 0, n < n_shots, n + 1):
-                # ── State preparation ────────────────────────────────────────
-                if state == "g":
-                    for qubit in qubits:
-                        qubit.reset(p.reset_type, p.simulate)
-                    align()
-
-                elif state == "e":
-                    for qubit in qubits:
-                        qubit.reset(p.reset_type, p.simulate)
-                    align()
+                # ── State preparation (the qubit is already in |g>) ──────────
+                if state == "e":
                     for qubit in qubits:
                         qubit.xy.play("x180")
                         qubit.align()
 
                 elif state == "f":
-                    for qubit in qubits:
-                        qubit.reset(p.reset_type, p.simulate)
-                    align()
                     for qubit in qubits:
                         qubit.xy.play("x180")
                         qubit.align()
@@ -158,6 +185,21 @@ def _build_state_program(qubits, if_detuning_array, n_shots, state, amp_factor, 
                     qubit.resonator.wait(qubit.resonator.depletion_time // 4)
                     save(I_vars[i], I_streams[i])
                     save(Q_vars[i], Q_streams[i])
+                align()
+
+                # ── Reset, seeded by the readout above ──────────────────────
+                for i, qubit in enumerate(qubits):
+                    return_to_ground(qubit, I_vars[i], Q_vars[i])
+                align()
+                # The seeded reset leaves the resonator on the un-detuned GEF IF; this
+                # sweep needs the current detuning step back before the next shot.
+                if seeded_reset:
+                    for qubit in qubits:
+                        gef_shift = qubit.resonator.GEF_frequency_shift or 0
+                        update_frequency(
+                            qubit.resonator.name,
+                            qubit.resonator.intermediate_frequency + gef_shift + df,
+                        )
 
             assign(counter, counter + 1)
 
@@ -268,6 +310,21 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
         f"Amplitude sweep: {len(amp_array)} steps "
         f"({amp_array[0]:.3f} … {amp_array[-1]:.3f})"
     )
+
+    if p.reset_type == "active_gef":
+        missing = [q.name for q in qubits if not getattr(q.resonator, "gef_centers", None)]
+        if missing:
+            raise ValueError(
+                f"reset_type='active_gef' needs qubit.resonator.gef_centers, which is unset for "
+                f"{', '.join(missing)}. Run node 15 (iq_blobs_gef) first, or use reset_type='thermal'."
+            )
+        if p.reuse_readout_for_reset:
+            node.log(
+                f"Active GEF reset seeded from each shot's own readout, "
+                f"{p.reset_verify_rounds} verification round(s). Note the seed classifies against "
+                f"gef_centers scaled by the amplitude prefactor but NOT corrected for the "
+                f"frequency detuning, so keep reset_verify_rounds >= 1 for wide frequency spans."
+            )
 
     # Representative program (g state, first amplitude) for simulation only
     node.namespace["qua_program"] = _build_state_program(

@@ -18,6 +18,27 @@ class NodeSpecificParameters(RunnableParameters):
     """Number of amplitude steps. Default is 30."""
     operation: str = "readout_GEF"
     """Readout operation name. Default is 'readout_GEF'."""
+    smoothing_window: int = 3
+    """Rolling-mean window (in amplitude points) applied before taking the argmax.
+
+    Suppresses shot noise at low num_shots, but it averages over +/- (window-1)/2 sweep
+    steps, so on a coarse grid it drags the chosen amplitude towards the shallower side of
+    an asymmetric peak. Set to 1 to take the argmax of the raw curve, which is the right
+    choice whenever the curve is already smooth (high num_shots) or the grid is coarse.
+    Default is 3."""
+    reuse_readout_for_reset: bool = True
+    """With reset_type='active_gef', seed the reset from this shot's own readout.
+
+    The shot already measured the qubit, so the usual extra `readout_state_gef` inside
+    `reset_qubit_active_gef` is redundant — one full readout per prepared state is saved.
+    Set False to fall back to the stock macro (an independent measurement each time).
+    Ignored when reset_type='thermal'. Default is True."""
+    reset_verify_rounds: int = 1
+    """Confirmation measure-and-correct rounds after the seeded active reset.
+
+    0 trusts the seeded correction outright, which is fastest and fine once the GEF
+    centres are well calibrated; 1 is a safe default. Ignored unless the active reset is
+    both selected and seeded. Default is 1."""
 
 
 class Parameters(

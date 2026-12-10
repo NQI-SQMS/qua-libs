@@ -31,7 +31,7 @@ budget 1 block for each.
 from __future__ import annotations
 
 from collections import defaultdict
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
 from qm.qua import declare, fixed
 
@@ -92,6 +92,61 @@ def n_chunks_for(pulse, samples_per_chunk: int) -> int:
             f"the pulse exactly."
         )
     return pulse.length // chunk_ns
+
+
+class ChunkGrid(NamedTuple):
+    """The chunk grid a node configures its readout pulse and demodulation on.
+
+    Attributes:
+        length_ns: Readout pulse length to configure, in nanoseconds.
+        n_chunks: Number of chunks, i.e. the size of the QUA arrays to declare.
+        samples_per_chunk: Chunk size in the units ``demod.accumulated`` expects (4 ns each).
+    """
+
+    length_ns: int
+    n_chunks: int
+    samples_per_chunk: int
+
+
+def chunk_grid_for(requested_length_ns: int, chunk_ns: int) -> ChunkGrid:
+    """Resolve a requested readout length onto the accumulated-demod chunk grid.
+
+    The pulse length is not a free parameter: ``demod.accumulated`` fills its array with equal
+    chunks that have to tile the integration weights exactly, so a length that is not a whole
+    number of chunks fails to compile with "Incompatible integration weight duration". Nodes
+    therefore derive the length they configure from this function instead of writing the
+    requested value straight onto the pulse -- a requested length is rounded *down* to the
+    last whole chunk, which can only shorten the swept range and never silently coarsens the
+    chunk grid the dataset is interpreted on.
+
+    Args:
+        requested_length_ns: Longest readout length the node would like to sweep, in ns.
+        chunk_ns: Chunk duration in ns; must be a positive multiple of 4.
+
+    Returns:
+        The resolved :class:`ChunkGrid`.
+
+    Raises:
+        ValueError: If ``chunk_ns`` is off the 4 ns grid, or if the requested length does not
+            hold even one chunk.
+    """
+    if chunk_ns < SAMPLES_PER_CHUNK_UNIT_NS or chunk_ns % SAMPLES_PER_CHUNK_UNIT_NS:
+        raise ValueError(
+            f"chunk duration {chunk_ns} ns must be a positive multiple of "
+            f"{SAMPLES_PER_CHUNK_UNIT_NS} ns, since demod.accumulated counts chunks in units "
+            f"of {SAMPLES_PER_CHUNK_UNIT_NS} ADC samples."
+        )
+    n_chunks = int(requested_length_ns // chunk_ns)
+    if n_chunks < 1:
+        raise ValueError(
+            f"requested readout length {requested_length_ns} ns is shorter than one chunk of "
+            f"{chunk_ns} ns; lower the chunk duration or raise the readout length."
+        )
+    return ChunkGrid(
+        length_ns=n_chunks * chunk_ns,
+        n_chunks=n_chunks,
+        samples_per_chunk=chunk_ns // SAMPLES_PER_CHUNK_UNIT_NS,
+    )
 
 
 def preflight_accumulated_demod(

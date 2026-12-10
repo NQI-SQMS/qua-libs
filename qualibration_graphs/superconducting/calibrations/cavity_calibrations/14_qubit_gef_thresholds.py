@@ -10,6 +10,7 @@ from qualang_tools.results import fetching_tool, progress_counter
 
 from qualibrate import QualibrationNode
 from calibration_utils.shared import _get_pair
+from calibration_utils.common_utils.gef_metrics import gef_fidelity, rotate_iq
 from calibration_utils.qubit_gef_thresholds import Parameters
 from qualibration_libs.parameters import get_qubits
 from qualibration_libs.runtime import simulate_and_plot
@@ -206,27 +207,16 @@ def load_data(node: QualibrationNode[Parameters, Quam]):
     node.parameters.load_data_id = load_data_id
 
 
-def _find_threshold_1d(blob_a: np.ndarray, blob_b: np.ndarray) -> float:
-    """Return the 1D threshold that minimises false detections between blob_a and blob_b.
-
-    Scans candidates at each unique value in the combined distribution and returns
-    the threshold giving fewest total misclassifications.  blob_a is assumed to
-    have the smaller mean (threshold accepts blob_a when data ≤ threshold).
-    """
-    combined = np.sort(np.concatenate([blob_a, blob_b]))
-    best_thr = float(np.mean([np.mean(blob_a), np.mean(blob_b)]))
-    best_err = len(combined) + 1
-    for thr in combined:
-        err = int(np.sum(blob_a > thr)) + int(np.sum(blob_b <= thr))
-        if err < best_err:
-            best_err = err
-            best_thr = float(thr)
-    return best_thr
-
-
 # %% {Analyse data}
 @node.run_action(skip_if=node.parameters.simulate)
 def analyse_data(node: QualibrationNode[Parameters, Quam]):
+    """Derive the two-cut thresholds in the ge-rotated frame.
+
+    Both cuts and the fidelity come from the shared `gef_metrics` helpers, so this node,
+    node 15 (iq_blobs_gef) and the readout-optimisation nodes all use one classifier:
+    an exact rate-normalised threshold search, and an e/f cut whose direction is measured
+    rather than assumed.
+    """
     Ig = np.asarray(node.results["Ig"])
     Qg = np.asarray(node.results["Qg"])
     Ie = np.asarray(node.results["Ie"])
@@ -234,63 +224,54 @@ def analyse_data(node: QualibrationNode[Parameters, Quam]):
     If_ = np.asarray(node.results["If"])
     Qf = np.asarray(node.results["Qf"])
 
-    # ----------------------------------------------------------------
-    # g_ef_threshold: I threshold separating |g⟩ from {|e⟩, |f⟩}
-    # Combine e and f into a single "not-g" cloud and find the I value
-    # that minimises false detections between g and not-g.
-    # ----------------------------------------------------------------
-    I_notg = np.concatenate([Ie, If_])
-    g_ef_threshold = _find_threshold_1d(Ig, I_notg)
+    res = gef_fidelity(Ig, Qg, Ie, Qe, If_, Qf)
+    cm = res.confusion  # rows = prepared [g, e, f], columns = measured
 
-    # ----------------------------------------------------------------
-    # ge_f_threshold: Q threshold separating {|g⟩, |e⟩} from |f⟩
-    # Only makes sense AFTER the I-cut has excluded the g vs ef decision.
-    # We look at Q among the {e,f} sub-cloud and find the boundary.
-    # ----------------------------------------------------------------
-    Q_gande = np.concatenate([Qg, Qe])
-    ge_f_threshold = _find_threshold_1d(Q_gande, Qf)
+    # `gef_rotation_angle` is stored in node 15's convention, z * exp(-1j * theta),
+    # whereas gef_metrics rotates by exp(+1j * angle). They are the same rotation with
+    # opposite sign, so the stored value must be negated or the consumer rotates backwards.
+    node.results["gef_rotation_angle"] = -res.angle
+    node.results["g_ef_threshold"] = res.t_i
+    node.results["ge_f_threshold"] = res.t_q
+    node.results["gef_f_is_below_ge_f"] = res.f_is_below
+    node.results["confusion_matrix"] = cm.tolist()
+    node.results["gef_fidelity"] = res.fidelity
+    node.results["gef_assignment_fidelity"] = res.assignment_fidelity
 
-    node.results["g_ef_threshold"] = float(g_ef_threshold)
-    node.results["ge_f_threshold"] = float(ge_f_threshold)
-
-    # Summary stats
-    g_correct = float(np.mean(Ig <= g_ef_threshold))
-    ef_classified_as_g = float(np.mean(I_notg <= g_ef_threshold))
-    f_correct = float(np.mean(Qf > ge_f_threshold))
-    ef_wrong = float(np.mean(np.concatenate([Qg, Qe]) > ge_f_threshold))
-
-    node.results["g_assignment_fidelity"] = g_correct
-    node.results["ef_false_ground_rate"] = ef_classified_as_g
-    node.results["f_assignment_fidelity"] = f_correct
-    node.results["gef_false_f_rate"] = ef_wrong
+    node.results["g_assignment_fidelity"] = float(cm[0, 0])
+    node.results["e_assignment_fidelity"] = float(cm[1, 1])
+    node.results["f_assignment_fidelity"] = float(cm[2, 2])
+    node.results["ef_false_ground_rate"] = float(0.5 * (cm[1, 0] + cm[2, 0]))
 
     node.log(
-        f"g_ef_threshold = {g_ef_threshold:.6f}  "
-        f"(|g⟩ correct: {g_correct*100:.1f}%, "
-        f"|e/f⟩ mis-classified as |g⟩: {ef_classified_as_g*100:.1f}%)"
+        f"ge rotation = {np.degrees(-res.angle):.2f} deg | "
+        f"g_ef_threshold = {res.t_i:.6f} | ge_f_threshold = {res.t_q:.6f} "
+        f"({'f below e' if res.f_is_below else 'f above e'} in rotated Q)"
     )
     node.log(
-        f"ge_f_threshold  = {ge_f_threshold:.6f}  "
-        f"(|f⟩ correct: {f_correct*100:.1f}%, "
-        f"|g/e⟩ mis-classified as |f⟩: {ef_wrong*100:.1f}%)"
+        f"P(g|g)={cm[0, 0]:.4f}  P(e|e)={cm[1, 1]:.4f}  P(f|f)={cm[2, 2]:.4f}  ->  "
+        f"GEF fidelity {res.fidelity * 100:.2f} % (chance-corrected), "
+        f"mean assignment {res.assignment_fidelity * 100:.2f} %"
     )
-    node.outcomes = {"thresholds": "successful"}
+    # Chance level of the chance-corrected metric is 0, i.e. assignment fidelity 1/3.
+    succeeded = np.isfinite(res.assignment_fidelity) and res.assignment_fidelity > 1.0 / 3.0
+    node.outcomes = {"thresholds": "successful" if succeeded else "failed"}
 
 
 # %% {Plot data}
 @node.run_action(skip_if=node.parameters.simulate)
 def plot_data(node: QualibrationNode[Parameters, Quam]):
-    Ig = np.asarray(node.results["Ig"])
-    Qg = np.asarray(node.results["Qg"])
-    Ie = np.asarray(node.results["Ie"])
-    Qe = np.asarray(node.results["Qe"])
-    If_ = np.asarray(node.results["If"])
-    Qf = np.asarray(node.results["Qf"])
+    """Plot in the rotated frame, which is the frame the thresholds live in."""
+    angle = -node.results["gef_rotation_angle"]  # back to the gef_metrics convention
+    Ig, Qg = rotate_iq(np.asarray(node.results["Ig"]), np.asarray(node.results["Qg"]), angle)
+    Ie, Qe = rotate_iq(np.asarray(node.results["Ie"]), np.asarray(node.results["Qe"]), angle)
+    If_, Qf = rotate_iq(np.asarray(node.results["If"]), np.asarray(node.results["Qf"]), angle)
 
     g_ef_thr = node.results["g_ef_threshold"]
     ge_f_thr = node.results["ge_f_threshold"]
+    f_is_below = node.results["gef_f_is_below_ge_f"]
 
-    fig, axes = plt.subplots(1, 2, figsize=(12, 5))
+    fig, axes = plt.subplots(1, 3, figsize=(17, 5))
 
     # IQ scatter
     ax = axes[0]
@@ -298,11 +279,12 @@ def plot_data(node: QualibrationNode[Parameters, Quam]):
     ax.scatter(Ie, Qe, s=1, alpha=0.3, label="|e⟩", color="C1")
     ax.scatter(If_, Qf, s=1, alpha=0.3, label="|f⟩", color="C2")
     ax.axvline(g_ef_thr, color="C0", linestyle="--", label=f"g_ef_thr={g_ef_thr:.4f}")
-    ax.axhline(ge_f_thr, color="C2", linestyle="--", label=f"ge_f_thr={ge_f_thr:.4f}")
-    ax.set_xlabel("I")
-    ax.set_ylabel("Q")
-    ax.set_title("g/e/f IQ blobs with decision boundaries")
-    ax.legend(loc="best", markerscale=5)
+    ax.axhline(ge_f_thr, color="C2", linestyle="--",
+               label=f"ge_f_thr={ge_f_thr:.4f} ({'f below' if f_is_below else 'f above'})")
+    ax.set_xlabel("rotated I  (g/e separation lies along this axis, g on the low side)")
+    ax.set_ylabel("rotated Q  (e/f separation lies along this axis)")
+    ax.set_title("Decision boundaries\ncut 1: I ≤ g_ef_thr → g;  cut 2 (non-g only): Q splits e from f")
+    ax.legend(loc="best", markerscale=5, fontsize=8)
 
     # I-axis histograms (g vs ef)
     ax2 = axes[1]
@@ -315,11 +297,33 @@ def plot_data(node: QualibrationNode[Parameters, Quam]):
     ax2.hist(Ie, bins=bins, alpha=0.5, label="|e⟩", color="C1", density=True)
     ax2.hist(If_, bins=bins, alpha=0.5, label="|f⟩", color="C2", density=True)
     ax2.axvline(g_ef_thr, color="k", linestyle="--", label=f"g_ef_thr={g_ef_thr:.4f}")
-    ax2.set_xlabel("I")
+    ax2.set_xlabel("rotated I")
     ax2.set_ylabel("Density")
-    ax2.set_title("I-quadrature histograms (g vs ef threshold)")
-    ax2.legend()
+    ax2.set_title("Cut 1 — g vs {e, f}\ne and f are pooled here; they are separated by cut 2")
+    ax2.legend(fontsize=8)
 
+    # Q-axis histograms (e vs f) — the cut whose direction used to be assumed
+    ax3 = axes[2]
+    binsq = np.linspace(min(Qe.min(), Qf.min()), max(Qe.max(), Qf.max()), 100)
+    ax3.hist(Qe, bins=binsq, alpha=0.5, label="|e⟩", color="C1", density=True)
+    ax3.hist(Qf, bins=binsq, alpha=0.5, label="|f⟩", color="C2", density=True)
+    ax3.axvline(ge_f_thr, color="k", linestyle="--", label=f"ge_f_thr={ge_f_thr:.4f}")
+    ax3.set_xlabel("rotated Q")
+    ax3.set_ylabel("Density")
+    ax3.set_title(
+        f"Cut 2 — e vs f (applied only to non-g shots)\n"
+        f"f measured {'BELOW' if f_is_below else 'ABOVE'} e: "
+        f"Q ≤ thr → {'f' if f_is_below else 'e'},  Q > thr → {'e' if f_is_below else 'f'}"
+    )
+    ax3.legend(fontsize=8)
+
+    fid = node.results["gef_fidelity"]
+    assign = node.results["gef_assignment_fidelity"]
+    fig.suptitle(
+        f"GEF two-cut thresholds — {fid * 100:.1f}% chance-corrected (0% = random)  |  "
+        f"{assign * 100:.1f}% mean assignment (33.3% = random)",
+        fontsize=11,
+    )
     plt.tight_layout()
     plt.show()
     node.results["figures"] = {"gef_blobs": fig}
@@ -333,24 +337,28 @@ def update_state(node: QualibrationNode[Parameters, Quam]):
         node.log("WARNING: no qubit found — cannot update QuAM state.")
         return
 
+    if node.outcomes.get("thresholds") != "successful":
+        node.log("WARNING: discrimination no better than chance — not writing thresholds.")
+        return
+
     g_ef_thr = node.results["g_ef_threshold"]
     ge_f_thr = node.results["ge_f_threshold"]
-
-    # Determine which side f is on in Q (compare f blob mean to g/e blob mean)
-    Qg = np.asarray(node.results["Qg"])
-    Qe = np.asarray(node.results["Qe"])
-    Qf = np.asarray(node.results["Qf"])
-    f_is_below = float(np.mean(Qf)) < float(np.mean(np.concatenate([Qg, Qe])))
+    # Measured during the analysis, in the same rotated frame as the thresholds, rather
+    # than re-derived here from unrotated Q against a g+e cloud that the cut never sees.
+    f_is_below = node.results["gef_f_is_below_ge_f"]
+    rotation_angle = node.results["gef_rotation_angle"]
 
     with node.record_state_updates():
         # Write to the same fields used by the GEF IQ blobs node so that
         # _fock_prep_qua_sfp can find them via qubit.gef_* attributes.
+        qubit.gef_rotation_angle = rotation_angle
         qubit.gef_g_ef_threshold = g_ef_thr
         qubit.gef_ge_f_threshold = ge_f_thr
         qubit.gef_f_is_below_ge_f = f_is_below
 
     node.log(
         f"Updated qubit '{qubit.name}': "
+        f"gef_rotation_angle={rotation_angle:.6f}, "
         f"gef_g_ef_threshold={g_ef_thr:.6f}, "
         f"gef_ge_f_threshold={ge_f_thr:.6f}, "
         f"gef_f_is_below_ge_f={f_is_below}"

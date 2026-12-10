@@ -1,6 +1,7 @@
 # %% {Imports}
 import matplotlib.pyplot as plt
 import numpy as np
+from matplotlib.colors import ListedColormap
 
 from qm.qua import *
 from qm.qua.lib import Cast
@@ -164,9 +165,13 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
                     align()
 
                 # ── 4. GEF single-shot readout ─────────────────────────────
-                # Shift to GEF frequency for optimal g/e/f SNR, then restore.
+                # Must mirror readout_state_gef() exactly — same pulse, same
+                # frequency shift — or the I/Q lands on a different scale than
+                # gef_centers and the classification below is meaningless.
                 qubit.resonator.update_frequency(gef_rr_if)
-                qubit.resonator.measure("readout", qua_vars=(I, Q))
+                qubit.resonator.measure(
+                    node.parameters.operation, qua_vars=(I, Q)
+                )
                 qubit.resonator.update_frequency(std_rr_if)
                 qubit.resonator.wait(qubit.resonator.depletion_time // 4)
 
@@ -238,6 +243,26 @@ def analyse_data(node: QualibrationNode[Parameters, Quam]):
 
     gef_centers = np.array(qubit.resonator.gef_centers)  # shape (3, 2): [g, e, f] × [I, Q]
 
+    # ── Guard: the |g⟩ no-reset cloud must land on the stored |g⟩ centre ──────
+    # If it does not, the verification readout is not the pulse/frequency that
+    # gef_centers was calibrated with, and every percentage below is garbage —
+    # typically all six cases report identical populations.
+    # save_all() returns (N, 1) columns — ravel so shapes are unambiguous.
+    I0 = np.asarray(node.results["I_0"]).ravel()
+    Q0 = np.asarray(node.results["Q_0"]).ravel()
+    offset = float(np.hypot(I0.mean() - gef_centers[0][0], Q0.mean() - gef_centers[0][1]))
+    spread = float(np.hypot(I0.std(), Q0.std()))
+    node.results["g_centre_offset"] = {"offset": offset, "cloud_spread": spread}
+    if offset > spread:
+        node.log(
+            f"WARNING: the |g> no-reset cloud sits {offset:.3e} away from the stored "
+            f"|g> centre (cloud spread is only {spread:.3e}). gef_centers was "
+            f"calibrated with a different readout than '{node.parameters.operation}' "
+            f"at IF+{int(getattr(qubit.resonator, 'GEF_frequency_shift', 0) or 0)} Hz. "
+            f"Re-run node 15 (iq_blobs_gef) with the same operation, or fix the "
+            f"'operation' parameter. Classification below is NOT trustworthy."
+        )
+
     def classify_nearest(I_arr, Q_arr):
         """Classify each shot as 0/1/2 (g/e/f) by nearest blob centre (L1)."""
         IQ = np.stack([I_arr, Q_arr], axis=-1)  # (N, 2)
@@ -270,11 +295,12 @@ def plot_data(node: QualibrationNode[Parameters, Quam]):
     gef_centers = np.array(qubit.resonator.gef_centers)
     summary = node.results["classification"]
 
-    # LDA thresholds from node 37 (optional — shown when available)
-    g_ef_thr = getattr(qubit, "gef_g_ef_threshold", None)
-    ge_f_thr = getattr(qubit, "gef_ge_f_threshold", None)
-    f_is_below = getattr(qubit, "gef_f_is_below_ge_f", True)
-    has_thresholds = g_ef_thr is not None and ge_f_thr is not None
+    # NOTE: qubit.gef_g_ef_threshold / gef_ge_f_threshold are deliberately NOT drawn
+    # here. Those live in node 14's *rotated* frame (qubit.gef_rotation_angle) and are
+    # measured at the *unshifted* resonator IF, so overlaying them on raw GEF-shifted
+    # I/Q produces regions that contradict the populations printed above them.
+    # The shading below is the actual rule readout_state_gef() applies in QUA:
+    # L1 (Manhattan) nearest centre, so it always agrees with the percentages.
 
     # ── IQ scatter: 3 rows × 2 cols (no-reset | reset) ────────────────────
     fig_iq, axes = plt.subplots(3, 2, figsize=(11, 14))
@@ -283,48 +309,42 @@ def plot_data(node: QualibrationNode[Parameters, Quam]):
     state_colors = ["#4586E6", "#FFA600", "#51A351"]  # g=blue, e=orange, f=green
     state_names = ["|g⟩", "|e⟩", "|f⟩"]
 
-    all_I = np.concatenate([np.asarray(node.results[f"I_{ci}"]) for ci in range(N_CASES)])
-    all_Q = np.concatenate([np.asarray(node.results[f"Q_{ci}"]) for ci in range(N_CASES)])
-    xlim = (all_I.min() * 1.1, all_I.max() * 1.1)
-    ylim = (all_Q.min() * 1.1, all_Q.max() * 1.1)
+    # .ravel(): save_all() returns (N, 1) columns, and the centres below are 1-D.
+    all_I = np.concatenate([np.asarray(node.results[f"I_{ci}"]).ravel() for ci in range(N_CASES)])
+    all_Q = np.concatenate([np.asarray(node.results[f"Q_{ci}"]).ravel() for ci in range(N_CASES)])
+    # Pad the limits so the stored centres are always visible — if they fall far
+    # outside the data cloud, that mismatch is the thing you need to see.
+    all_I = np.concatenate([all_I, gef_centers[:, 0]])
+    all_Q = np.concatenate([all_Q, gef_centers[:, 1]])
+    pad_I = 0.08 * (all_I.max() - all_I.min())
+    pad_Q = 0.08 * (all_Q.max() - all_Q.min())
+    xlim = (all_I.min() - pad_I, all_I.max() + pad_I)
+    ylim = (all_Q.min() - pad_Q, all_Q.max() + pad_Q)
+
+    # ── Decision map: the exact rule readout_state_gef() applies in QUA ────────
+    # L1 (Manhattan) nearest centre over gef_centers, evaluated on a grid.
+    grid_I = np.linspace(xlim[0], xlim[1], 400)
+    grid_Q = np.linspace(ylim[0], ylim[1], 400)
+    GI, GQ = np.meshgrid(grid_I, grid_Q)
+    decision = np.argmin(
+        np.stack(
+            [np.abs(GI - cx) + np.abs(GQ - cy) for cx, cy in gef_centers], axis=-1
+        ),
+        axis=-1,
+    )
+    region_cmap = ListedColormap(state_colors)
 
     for ci, (label, ax) in enumerate(zip(CASE_LABELS, axes.flatten())):
         I_arr = np.asarray(node.results[f"I_{ci}"])
         Q_arr = np.asarray(node.results[f"Q_{ci}"])
 
-        # ── Background decision zones (LDA thresholds from node 37) ────────
-        # Decision tree:
-        #   1. I side of g_ef_thr → |g⟩  (full height on g's side)
-        #   2. Other side, f's Q side of ge_f_thr → |f⟩
-        #   3. Other side, remaining Q side → |e⟩
-        # The "g side" is determined from gef_centers, not hard-coded as left.
-        if has_thresholds:
-            xL, xR = xlim
-            yB, yT = ylim
-            Q_height = yT - yB
-
-            g_center_I = float(gef_centers[0][0])
-            g_is_left = g_center_I <= g_ef_thr
-            g_x0, g_x1   = (xL, g_ef_thr) if g_is_left else (g_ef_thr, xR)
-            ef_x0, ef_x1 = (g_ef_thr, xR) if g_is_left else (xL, g_ef_thr)
-
-            # |g⟩ zone: full height on g's side of the vertical threshold
-            ax.axvspan(g_x0, g_x1, ymin=0, ymax=1,
-                       color=state_colors[0], alpha=0.13, zorder=0)
-
-            # |f⟩ and |e⟩ zones: on the {e,f} side, split by ge_f_thr in Q
-            f_ymax = max(0.0, min(1.0, (ge_f_thr - yB) / Q_height)) if f_is_below else 1.0
-            f_ymin = 0.0 if f_is_below else max(0.0, min(1.0, (ge_f_thr - yB) / Q_height))
-            e_ymin = f_ymax if f_is_below else 0.0
-            e_ymax = 1.0 if f_is_below else f_ymin
-            ax.axvspan(ef_x0, ef_x1, ymin=f_ymin, ymax=f_ymax,
-                       color=state_colors[2], alpha=0.13, zorder=0)
-            ax.axvspan(ef_x0, ef_x1, ymin=e_ymin, ymax=e_ymax,
-                       color=state_colors[1], alpha=0.13, zorder=0)
-
-            # Decision boundary lines (gray dashed)
-            ax.axvline(g_ef_thr, color="gray", linestyle="--", linewidth=1.0, zorder=5)
-            ax.axhline(ge_f_thr, color="gray", linestyle="--", linewidth=1.0, zorder=5)
+        ax.imshow(
+            decision,
+            origin="lower",
+            extent=[xlim[0], xlim[1], ylim[0], ylim[1]],
+            cmap=region_cmap, vmin=0, vmax=2,
+            alpha=0.13, aspect="auto", zorder=0, interpolation="nearest",
+        )
 
         ax.scatter(I_arr, Q_arr, s=3, alpha=0.15, color="#1a1a3e", zorder=3)
         for k, (cx, cy) in enumerate(gef_centers):
@@ -335,8 +355,10 @@ def plot_data(node: QualibrationNode[Parameters, Quam]):
         cls = summary[label]
         info = f"P(g)={cls['P_g']*100:.1f}%  P(e)={cls['P_e']*100:.1f}%  P(f)={cls['P_f']*100:.1f}%"
         ax.set_title(f"{label}\n{info}", fontsize=9, fontweight="bold")
-        ax.set_xlabel("I quadrature [V]", fontsize=8)
-        ax.set_ylabel("Q quadrature [V]", fontsize=8)
+        # Raw demod units, not volts — same units as gef_centers, which node 15
+        # stores via gef_centers_in_raw_adc() (V * readout.length / 2**12).
+        ax.set_xlabel("I quadrature [raw demod]", fontsize=8)
+        ax.set_ylabel("Q quadrature [raw demod]", fontsize=8)
         ax.set_xlim(xlim)
         ax.set_ylim(ylim)
 

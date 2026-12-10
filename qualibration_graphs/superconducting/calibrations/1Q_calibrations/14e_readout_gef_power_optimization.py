@@ -9,6 +9,7 @@ from dataclasses import asdict
 import matplotlib.pyplot as plt
 import numpy as np
 import xarray as xr
+from calibration_utils.common_utils.gef_readout_pulse import reset_gef_from_measurement
 from calibration_utils.readout_gef_power_optimization_sqms import (
     Parameters,
     process_raw_dataset,
@@ -31,19 +32,36 @@ from quam_config import Quam
 description = """
         GEF READOUT POWER OPTIMISATION
 Sweeps the readout pulse amplitude while preparing the qubit successively in |g⟩, |e⟩,
-and |f⟩ at the current GEF readout frequency.  For each amplitude the three IQ centroids
-are measured and the pairwise distances D_ge, D_ef, D_gf are computed.  The discrimination
-metric is min(D_ge, D_ef, D_gf) — the worst-case separation.  The amplitude that maximises
-this metric is selected as the new readout amplitude.
+and |f⟩ at the current GEF readout frequency.  For each amplitude the single-shot IQ
+clouds are classified with the two-cut (I, Q) discriminator and the 3×3 confusion matrix
+is built; the amplitude maximising the 3-level discrimination fidelity is selected as the
+new readout amplitude.
 
 Measurement flow:
     1. Sweep readout amplitude from min_amp_factor × A_0 to max_amp_factor × A_0.
-    2. For each amplitude acquire averaged IQ for |g⟩, |e⟩, and |f⟩.
-       - |g⟩: idle thermalization then readout
+    2. For each amplitude acquire num_shots single-shot IQ values for |g⟩, |e⟩, and |f⟩.
+       - |g⟩: readout straight after the previous shot's reset
        - |e⟩: ge x180 then readout
        - |f⟩: ge x180 + EF_x180 then readout
-    3. Compute Distance = min(D_ge, D_ef, D_gf) vs amplitude.
+       Every readout is followed by a reset (see below) that returns the qubit to |g⟩.
+    3. Compute the GEF fidelity vs amplitude.
     4. Find the optimum and update the machine state.
+
+Fidelity convention:
+    The optimised metric is 1 - (sum of off-diagonal errors)/2, matching Taeyoon's
+    three_level_fidelity.  It is chance-corrected: 1 for perfect discrimination, 0 for a
+    random 1/3-guesser.  The mean assignment fidelity (mean of the confusion diagonal,
+    chance level 1/3) is reported and plotted alongside it.  Both share the same argmax,
+    so the choice does not affect the optimum — only how the number reads.
+
+Reset (reset_type, inherited):
+    'thermal'    — wait 2x thermalization_time, long enough for |f⟩.
+    'active_gef' — active g/e/f reset.  With reuse_readout_for_reset=True (default) the
+                   correction is driven from the shot's own readout instead of taking a
+                   fresh one, saving a full readout per prepared state; the resonator
+                   depletion time is always waited out before the qubit is driven.
+                   reset_verify_rounds adds confirmation measurements on top.
+                   Needs qubit.resonator.gef_centers calibrated (node 15).
 
 Prerequisites:
     - GEF readout frequency calibrated (node 14).
@@ -105,11 +123,48 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
         "amp_prefactor": xr.DataArray(amps, attrs={"long_name": "readout amplitude scale factor"}),
     }
 
+    seeded_reset = node.parameters.reset_type == "active_gef" and node.parameters.reuse_readout_for_reset
+    verify_rounds = node.parameters.reset_verify_rounds
+    node.namespace["seeded_reset"] = seeded_reset
+
+    if node.parameters.reset_type == "active_gef":
+        missing = [q.name for q in qubits if not getattr(q.resonator, "gef_centers", None)]
+        if missing:
+            raise ValueError(
+                f"reset_type='active_gef' needs qubit.resonator.gef_centers, which is unset for "
+                f"{', '.join(missing)}. Run node 15 (iq_blobs_gef) first, or use reset_type='thermal'."
+            )
+        mode = "seeded from each shot's own readout" if seeded_reset else "stock macro (extra readout)"
+        node.log(f"Active GEF reset: {mode}, {verify_rounds} verification round(s).")
+
     with program() as node.namespace["qua_program"]:
         I_g, I_g_st, Q_g, Q_g_st, n, n_st = node.machine.declare_qua_variables()
         I_e, I_e_st, Q_e, Q_e_st, _, _ = node.machine.declare_qua_variables()
         I_f, I_f_st, Q_f, Q_f_st, _, _ = node.machine.declare_qua_variables()
         a = declare(fixed)
+
+        def return_to_ground(qubit, I_meas, Q_meas):
+            """Put the qubit back in |g> after the measurement that just happened.
+
+            With the seeded active reset the shot's own readout drives the correction, so
+            no extra measurement is taken; `reset_gef_from_measurement` waits out the
+            resonator depletion before driving xy. Otherwise fall back to the thermal
+            wait (long enough for |f>) or to the stock macro with its own readout.
+            """
+            if seeded_reset:
+                reset_gef_from_measurement(
+                    qubit, I_meas, Q_meas,
+                    amplitude_scale=a,  # the measurement was taken at a scaled amplitude
+                    verify_rounds=verify_rounds,
+                    readout_pulse_name=operation,
+                )
+            elif node.parameters.reset_type == "thermal":
+                qubit.wait(2 * qubit.thermalization_time // 4)
+            else:
+                qubit.reset(node.parameters.reset_type, node.parameters.simulate)
+                qubit.resonator.update_frequency(
+                    qubit.resonator.intermediate_frequency + qubit.resonator.GEF_frequency_shift
+                )
 
         for multiplexed_qubits in qubits.batch():
             for qubit in multiplexed_qubits.values():
@@ -122,25 +177,28 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
                 )
             align()
 
+            # Establish a known state once: every later preparation is preceded by the
+            # reset that follows the previous measurement.
+            for qubit in multiplexed_qubits.values():
+                qubit.wait(2 * qubit.thermalization_time // 4)
+            align()
+
             with for_(n, 0, n < n_avg, n + 1):
                 save(n, n_st)
 
                 with for_(*from_array(a, amps)):
                     # ── |g⟩ readout ──────────────────────────────────────────
                     for i, qubit in multiplexed_qubits.items():
-                        qubit.wait(2 * qubit.thermalization_time // 4)
-                    align()
-                    for i, qubit in multiplexed_qubits.items():
                         qubit.resonator.measure(operation, qua_vars=(I_g[i], Q_g[i]), amplitude_scale=a)
                         qubit.resonator.wait(qubit.resonator.depletion_time // 4)
                         save(I_g[i], I_g_st[i])
                         save(Q_g[i], Q_g_st[i])
                     align()
+                    for i, qubit in multiplexed_qubits.items():
+                        return_to_ground(qubit, I_g[i], Q_g[i])
+                    align()
 
                     # ── |e⟩ readout ──────────────────────────────────────────
-                    for i, qubit in multiplexed_qubits.items():
-                        qubit.wait(2 * qubit.thermalization_time // 4)
-                    align()
                     for i, qubit in multiplexed_qubits.items():
                         qubit.xy.play("x180")
                         qubit.align()
@@ -149,11 +207,11 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
                         save(I_e[i], I_e_st[i])
                         save(Q_e[i], Q_e_st[i])
                     align()
+                    for i, qubit in multiplexed_qubits.items():
+                        return_to_ground(qubit, I_e[i], Q_e[i])
+                    align()
 
                     # ── |f⟩ readout ──────────────────────────────────────────
-                    for i, qubit in multiplexed_qubits.items():
-                        qubit.xy.wait(2 * qubit.thermalization_time // 4)
-                    align()
                     for i, qubit in multiplexed_qubits.items():
                         qubit.xy.play("x180")
                         update_frequency(qubit.xy.name, qubit.xy.intermediate_frequency + qubit.anharmonicity)
@@ -164,6 +222,10 @@ def create_qua_program(node: QualibrationNode[Parameters, Quam]):
                         qubit.resonator.wait(qubit.resonator.depletion_time // 4)
                         save(I_f[i], I_f_st[i])
                         save(Q_f[i], Q_f_st[i])
+                    align()
+                    for i, qubit in multiplexed_qubits.items():
+                        return_to_ground(qubit, I_f[i], Q_f[i])
+                    align()
 
         with stream_processing():
             n_st.save("n")
