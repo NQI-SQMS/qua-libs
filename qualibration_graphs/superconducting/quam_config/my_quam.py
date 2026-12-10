@@ -96,4 +96,17 @@ class Quam(CavityQuam, FixedFrequencyQuam):
                 for _f in _removed_temp_fields:
                     tc_entry.pop(_f, None)
 
+        # SidebandTransition.dephasing was renamed to T2ramsey, to match the
+        # Transmon and CavityMode fields holding the same quantity.  Every
+        # snapshot under calibration_storage/ still carries the old key, so map
+        # it here rather than breaking `load_data_id` against past runs.  A file
+        # already carrying T2ramsey wins; the stale key is dropped either way.
+        for _pair in (contents.get("cavity_transmon_pairs") or {}).values():
+            if not isinstance(_pair, dict):
+                continue
+            for _tr in (_pair.get("transitions") or {}).values():
+                if isinstance(_tr, dict) and "dephasing" in _tr:
+                    _old = _tr.pop("dephasing")
+                    _tr.setdefault("T2ramsey", _old)
+
         return super().load(contents, **kwargs)
